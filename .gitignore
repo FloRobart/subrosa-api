@@ -1,0 +1,11 @@
+.*
+*.log
+node_modules
+dist
+coverage
+.claude/
+
+!.github
+!.gitignore
+!.dockerignore
+!.*.example

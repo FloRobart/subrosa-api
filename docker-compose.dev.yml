@@ -1,0 +1,46 @@
+# Development only: the API runs from the sources of this folder, mounted in a Node container,
+# and restarts at every change (npm run dev).
+#
+# The database comes from the subrosa-database repository: its docker-compose.dev.yml must be
+# started first, as it creates the subrosa-net network that both repositories join.
+
+services:
+  subrosa-api:
+    image: node:24-alpine
+    working_dir: /app
+
+    env_file: .env
+    environment:
+      # Default values of the development only variables, commented out in .env.example
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      # The dependencies are installed by the container: its cache stays out of the sources
+      npm_config_cache: /tmp/npm-cache
+
+    # The dependencies are installed in the container, whose Node version is the one of production
+    command: sh -c "npm install && npm run dev"
+
+    volumes:
+      - ./:/app
+
+    # Same user as on the host, so that the files written in the sources (node_modules, dist) stay editable
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+
+    # The API always listens on port 80 (see AppConfig): APP_PORT is the port exposed on the host.
+    # Only reachable from the host, never from the local network
+    ports:
+      - "127.0.0.1:${APP_PORT:-26102}:80"
+
+    networks:
+      - subrosa-net
+
+    # An authentication server running on the host is reachable at http://host.docker.internal:26001 (see AUTH_APP_URL)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # Same definition as in subrosa-database: "name" makes both repositories join one network
+  subrosa-net:
+    name: subrosa-net

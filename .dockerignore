@@ -1,0 +1,11 @@
+# Allowlist: everything is excluded by default, so a new file can never leak into the image
+*
+
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!public
+
+# Secrets stay excluded, even inside the allowed folders
+**/.env*
