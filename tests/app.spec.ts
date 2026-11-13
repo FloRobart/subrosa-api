@@ -59,21 +59,22 @@ const USER_FROM_AUTHENTICATION_SERVER = {
 
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const OTHER_VAULT_ID = '9f8e7d6c-5b4a-4321-8765-0e1f2a3b4c5d';
-const KDBX_CONTENT = Buffer.from([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01]);
-const KDBX_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+/* An envelope sealed by the application: its magic bytes, its version, then 60 opaque bytes */
+const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01, ...new Array(60).fill(0x5A)]);
+const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 /* A vault of the user, as the database returns it */
 const STORED_VAULT = {
     id: VAULT_ID,
     user_id: USER_FROM_AUTHENTICATION_SERVER.id,
     name: 'subrosa_keepass_2026-11-09_16-30-12.kdbx',
-    size_bytes: KDBX_CONTENT.length,
-    content_sha256: KDBX_CONTENT_SHA256,
+    size_bytes: VAULT_CONTENT.length,
+    content_sha256: VAULT_CONTENT_SHA256,
     version: 3,
     deleted_at: null,
     created_at: new Date('2026-11-09T15:30:12.000Z'),
     updated_at: new Date('2026-11-09T16:00:00.000Z'),
-    content: KDBX_CONTENT,
+    content: VAULT_CONTENT,
 };
 
 type HttpResponse = { status: number, headers: Headers, body: string };
@@ -188,7 +189,7 @@ describe('Application tests', () => {
 
         it('Sends no entity tag with the metadata of a vault, which If-Match would refuse', async () => {
             const read = await request(`${url}/vaults/${VAULT_ID}`);
-            const updated = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': '"3"', 'content-type': 'application/octet-stream' }, 'PUT', KDBX_CONTENT);
+            const updated = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': '"3"', 'content-type': 'application/octet-stream' }, 'PUT', VAULT_CONTENT);
 
             expect(read.status).toBe(200);
             expect(read.headers.get('etag')).toBeNull();
@@ -209,7 +210,7 @@ describe('Application tests', () => {
 
             expect(response.status).toBe(200);
             expect(response.headers.get('content-disposition')).toBe(`attachment; filename="??.kdbx"; filename*=UTF-8''%E5%AF%86%E7%A0%81.kdbx`);
-            expect(response.body).toBe(KDBX_CONTENT.toString());
+            expect(response.body).toBe(VAULT_CONTENT.toString());
         });
 
 
@@ -228,7 +229,7 @@ describe('Application tests', () => {
 
             /* The client sends the bytes of the name in UTF-8, which Node reads as Latin-1 */
             const headerAsNodeReadsIt = Buffer.from(name, 'utf8').toString('latin1');
-            const response = await request(`${url}/vaults`, { 'x-vault-name': headerAsNodeReadsIt, 'content-type': 'application/octet-stream' }, 'POST', KDBX_CONTENT);
+            const response = await request(`${url}/vaults`, { 'x-vault-name': headerAsNodeReadsIt, 'content-type': 'application/octet-stream' }, 'POST', VAULT_CONTENT);
 
             expect(response.status).toBe(201);
             expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('INSERT INTO vaults'), values: expect.arrayContaining([name]) });

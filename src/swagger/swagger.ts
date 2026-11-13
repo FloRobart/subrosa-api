@@ -19,7 +19,7 @@
  *       example: "A vault with this name already exists"
  *     error413:
  *       type: string
- *       example: "KDBX file too large"
+ *       example: "Vault file too large"
  *     error415:
  *       type: string
  *       example: "Compressed bodies are not accepted"

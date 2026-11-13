@@ -84,6 +84,16 @@ describe('Authorization middleware tests', () => {
     });
 
 
+    it('Refuses a user that the authentication server reports as disconnected', async () => {
+        axiosGetMock.mockResolvedValue({ status: 200, data: { ...USER_FROM_AUTHENTICATION_SERVER, is_connected: false } });
+        const next = jest.fn();
+
+        await authorizationValidator(buildRequest(VALID_AUTHORIZATION_HEADER), {} as Response, next);
+
+        expect(getForwardedError(next).httpStatus).toBe(401);
+    });
+
+
     it('Answers 503 when the authentication server does not answer in time', async () => {
         axiosGetMock.mockRejectedValue(Object.assign(new Error('timeout of 5000ms exceeded'), { code: 'ECONNABORTED' }));
         const next = jest.fn();

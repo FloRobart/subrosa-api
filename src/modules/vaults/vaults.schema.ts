@@ -18,7 +18,7 @@ const VaultNameSchema = z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1F
 /* SHA-256 of the bytes of a vault, in lower case hexadecimal, as the server computes it */
 const ContentSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
-/* Bytes of a KDBX file, checked by the raw body validator before they reach the module */
+/* Bytes of a vault envelope, checked by the raw body validator before they reach the module */
 const VaultContentBytesSchema = z.instanceof(Buffer);
 
 

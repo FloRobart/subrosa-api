@@ -95,7 +95,7 @@
  *     VaultsContent:
  *       type: string
  *       format: binary
- *       description: The KDBX file as is, at most 32 MiB. It starts with the KDBX magic bytes (03 D9 A2 9A 67 FB 4B B5).
+ *       description: The vault as the application sends it, at most 32 MiB. An envelope encrypted on the device around the KeePass file, starting with the bytes 53 52 56 45 01 (SRVE, version 1). The server cannot open it.
  */
 
 

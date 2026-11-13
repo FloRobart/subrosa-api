@@ -10,8 +10,9 @@ const REVISION_ID = 7;
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 const RETENTION_DAYS = 30;
 
-const KDBX_CONTENT = Buffer.from([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01]);
-const KDBX_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+/* An envelope sealed by the application: its magic bytes, its version, then 60 opaque bytes */
+const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01, ...new Array(60).fill(0x5A)]);
+const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 
 
@@ -115,6 +116,20 @@ describe('Vaults repository tests', () => {
     });
 
 
+    it('Deletes for good the deleted vaults of the user that were deleted first, as many as asked at most', async () => {
+        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID }]);
+
+        const purgedVaultsCount = await VaultsRepository.purgeOldestDeletedVaults(transactionExecute, USER_ID, 2);
+
+        expect(transactionExecute).toHaveBeenCalledWith({
+            text: 'DELETE FROM vaults WHERE id IN (SELECT id FROM vaults WHERE user_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at ASC LIMIT $2) RETURNING id;',
+            values: [USER_ID, 2],
+        });
+        expect(purgedVaultsCount).toBe(1);
+        expect(executeMock).not.toHaveBeenCalled();
+    });
+
+
     it('Answers 404 when the user has no such vault', async () => {
         executeMock.mockResolvedValue([]);
 
@@ -128,7 +143,7 @@ describe('Vaults repository tests', () => {
     it('Answers 409 when the user already has a vault with the name', async () => {
         executeMock.mockRejectedValue(new UniqueViolationError());
         const transactionExecute = jest.fn().mockRejectedValue(new UniqueViolationError()) as jest.Mock & QueryExecutor;
-        const vaultInsert = { user_id: USER_ID, name: VAULT_NAME, content: KDBX_CONTENT, content_sha256: KDBX_CONTENT_SHA256, size_bytes: KDBX_CONTENT.length };
+        const vaultInsert = { user_id: USER_ID, name: VAULT_NAME, content: VAULT_CONTENT, content_sha256: VAULT_CONTENT_SHA256, size_bytes: VAULT_CONTENT.length };
 
         await expect(VaultsRepository.insertVault(transactionExecute, vaultInsert)).rejects.toBeInstanceOf(AppError);
         await expect(VaultsRepository.insertVault(transactionExecute, vaultInsert)).rejects.toMatchObject({ httpStatus: 409 });
@@ -139,17 +154,17 @@ describe('Vaults repository tests', () => {
 
     it('Inserts a vault in the transaction', async () => {
         const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, name: VAULT_NAME }]);
-        const vaultInsert = { user_id: USER_ID, name: VAULT_NAME, content: KDBX_CONTENT, content_sha256: KDBX_CONTENT_SHA256, size_bytes: KDBX_CONTENT.length };
+        const vaultInsert = { user_id: USER_ID, name: VAULT_NAME, content: VAULT_CONTENT, content_sha256: VAULT_CONTENT_SHA256, size_bytes: VAULT_CONTENT.length };
 
         await VaultsRepository.insertVault(transactionExecute, vaultInsert);
 
-        expect(transactionExecute).toHaveBeenCalledWith({ text: expect.stringContaining('INSERT INTO vaults'), values: [USER_ID, VAULT_NAME, KDBX_CONTENT, KDBX_CONTENT_SHA256, KDBX_CONTENT.length] });
+        expect(transactionExecute).toHaveBeenCalledWith({ text: expect.stringContaining('INSERT INTO vaults'), values: [USER_ID, VAULT_NAME, VAULT_CONTENT, VAULT_CONTENT_SHA256, VAULT_CONTENT.length] });
         expect(executeMock).not.toHaveBeenCalled();
     });
 
 
     it('Locks the vault for the update only if it belongs to the user and is not deleted, in the transaction', async () => {
-        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, content: KDBX_CONTENT }]);
+        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, content: VAULT_CONTENT }]);
 
         await VaultsRepository.selectVaultForUpdate(transactionExecute, USER_ID, VAULT_ID);
 
@@ -160,7 +175,7 @@ describe('Vaults repository tests', () => {
 
     it('Replaces the bytes of a vault only if it belongs to the user and is not deleted, in the transaction', async () => {
         const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, version: 2 }]);
-        const vaultContent = { id: VAULT_ID, user_id: USER_ID, content: KDBX_CONTENT, content_sha256: KDBX_CONTENT_SHA256, size_bytes: KDBX_CONTENT.length };
+        const vaultContent = { id: VAULT_ID, user_id: USER_ID, content: VAULT_CONTENT, content_sha256: VAULT_CONTENT_SHA256, size_bytes: VAULT_CONTENT.length };
 
         await VaultsRepository.updateVaultContent(transactionExecute, vaultContent);
 

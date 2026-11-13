@@ -14,6 +14,7 @@ jest.mock('../../../src/modules/vaults/vaults.repository', () => ({
     lockVaultsOfUser: jest.fn(),
     purgeExpiredVaults: jest.fn(),
     countVaults: jest.fn(),
+    purgeOldestDeletedVaults: jest.fn(),
     insertVault: jest.fn(),
     selectVaultForUpdate: jest.fn(),
     insertVaultRevision: jest.fn(),
@@ -27,6 +28,7 @@ const selectVaultsMock = VaultsRepository.selectVaults as jest.Mock;
 const lockVaultsOfUserMock = VaultsRepository.lockVaultsOfUser as jest.Mock;
 const purgeExpiredVaultsMock = VaultsRepository.purgeExpiredVaults as jest.Mock;
 const countVaultsMock = VaultsRepository.countVaults as jest.Mock;
+const purgeOldestDeletedVaultsMock = VaultsRepository.purgeOldestDeletedVaults as jest.Mock;
 const insertVaultMock = VaultsRepository.insertVault as jest.Mock;
 const selectVaultForUpdateMock = VaultsRepository.selectVaultForUpdate as jest.Mock;
 const insertVaultRevisionMock = VaultsRepository.insertVaultRevision as jest.Mock;
@@ -45,15 +47,16 @@ const USER_ID = 42;
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 
-const KDBX_MAGIC_BYTES = [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5];
-const STORED_CONTENT = Buffer.from([...KDBX_MAGIC_BYTES, 0x01, 0x02, 0x03]);
-const NEW_CONTENT = Buffer.from([...KDBX_MAGIC_BYTES, 0x04, 0x05, 0x06, 0x07]);
+/* Envelopes sealed by the application: their magic bytes and version, then opaque bytes */
+const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x01];
+const STORED_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x01)]);
+const NEW_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x02)]);
 
 
 
 /**
  * insertVault tests: a user cannot have more than 20 vaults, checked in the transaction creating the vault,
- * and the server digests the bytes.
+ * the deleted vaults make room for a new one, and the server digests the bytes.
  */
 describe('insertVault tests', () => {
     let transactionMock: jest.SpyInstance;
@@ -70,15 +73,31 @@ describe('insertVault tests', () => {
     });
 
 
-    it('Refuses a new vault to a user who already has 20 vaults, inside the transaction', async () => {
+    it('Refuses a new vault to a user who already has 20 vaults that are not deleted, inside the transaction', async () => {
         countVaultsMock.mockResolvedValue(20);
+        purgeOldestDeletedVaultsMock.mockResolvedValue(0);
 
         const insertion = insertVault(buildVaultInsert());
 
         await expect(insertion).rejects.toBeInstanceOf(AppError);
         await expect(insertion).rejects.toMatchObject({ httpStatus: 403, message: 'A user cannot have more than 20 vaults' });
+        expect(purgeOldestDeletedVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID, 1);
         expect(transactionMock).toHaveBeenCalledTimes(1);
         expect(insertVaultMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Purges the vault deleted first to make room for the new vault of a user at the limit', async () => {
+        countVaultsMock.mockResolvedValue(20);
+        purgeOldestDeletedVaultsMock.mockResolvedValue(1);
+        insertVaultMock.mockResolvedValue(buildVault());
+
+        const vault = await insertVault(buildVaultInsert());
+
+        expect(purgeOldestDeletedVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID, 1);
+        expect(getCallOrder(countVaultsMock)).toBeLessThan(getCallOrder(purgeOldestDeletedVaultsMock));
+        expect(getCallOrder(purgeOldestDeletedVaultsMock)).toBeLessThan(getCallOrder(insertVaultMock));
+        expect(vault).toEqual(buildVault());
     });
 
 
@@ -89,6 +108,7 @@ describe('insertVault tests', () => {
         const vault = await insertVault(buildVaultInsert());
 
         expect(countVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
+        expect(purgeOldestDeletedVaultsMock).not.toHaveBeenCalled();
         expect(insertVaultMock).toHaveBeenCalledWith(transactionExecute, {
             user_id: USER_ID,
             name: VAULT_NAME,

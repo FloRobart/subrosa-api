@@ -125,7 +125,7 @@ export async function lockVaultsOfUser(execute: QueryExecutor, userId: number): 
 
 /**
  * Count the vaults of a user, the deleted ones included: they keep their bytes and their revisions
- * until they are purged.
+ * until they are purged (see purgeOldestDeletedVaults).
  * @param execute The executor of the transaction.
  * @param userId The ID of the user.
  * @returns The number of vaults of the user.
@@ -341,6 +341,27 @@ export async function purgeExpiredVaults(execute: QueryExecutor, userId: number,
         await execute({ text: query, values });
     } catch (error) {
         throw (error instanceof AppError) ? error : new AppError("Failed to purge vaults", 500);
+    }
+}
+
+/**
+ * Delete for good the deleted vaults of a user that were deleted first, to make room for a new vault
+ * when the user is at the limit. Their revisions are deleted by the database (ON DELETE CASCADE).
+ * @param execute The executor of the transaction creating the vault.
+ * @param userId The ID of the user.
+ * @param vaultsCount The number of deleted vaults to purge, at most.
+ * @returns The number of vaults purged: fewer than asked when the user has fewer deleted vaults.
+ * @throws AppError if there is an issue purging the vaults.
+ */
+export async function purgeOldestDeletedVaults(execute: QueryExecutor, userId: number, vaultsCount: number): Promise<number> {
+    try {
+        const query = "DELETE FROM vaults WHERE id IN (SELECT id FROM vaults WHERE user_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at ASC LIMIT $2) RETURNING id;";
+        const values = [userId, vaultsCount];
+
+        const rows = await execute<{ id: string }>({ text: query, values });
+        return rows.length;
+    } catch (error) {
+        throw (error instanceof AppError) ? error : new AppError("Failed to purge the oldest deleted vaults", 500);
     }
 }
 

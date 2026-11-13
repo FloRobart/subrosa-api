@@ -21,12 +21,26 @@ export const authorizationValidator = async (req: Request, _res: Response, next:
         const token = authHeader.split(" ")[1];
 
         const user: UserSafe = await getUserFromAPI(token);
+        refuseDisconnectedUser(user);
+
         req.body = { ...req.body, user, validatedData: {} };
         next();
     } catch (error) {
         next(error instanceof AppError ? error : new AppError("Invalid Authorization header", 401));
     }
 };
+
+/**
+ * Refuses a user that the authentication server reports as disconnected. The authentication server
+ * already refuses the token of a disconnected user: this is a second guard, in case it ever accepts one.
+ * @param user The user the authentication server answered
+ * @throws AppError with status 401 if the user is disconnected
+ */
+function refuseDisconnectedUser(user: UserSafe): void {
+    if (user.is_connected) return;
+
+    throw new AppError("User is disconnected", 401);
+}
 
 /**
  * Gets the user from the authentication server.

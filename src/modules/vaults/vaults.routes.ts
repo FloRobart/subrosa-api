@@ -115,7 +115,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *     tags:
  *       - Vaults
  *     summary: Download the bytes of a vault of the authenticated user
- *     description: Download the KDBX file of a vault associated with the authenticated user, as is. The server never decrypts it.
+ *     description: Download the envelope of a vault associated with the authenticated user, as is. The server never decrypts it.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -258,7 +258,7 @@ router.get('/:id/revisions', paramsValidator(VaultsIdSchema), VaultsController.s
  *     tags:
  *       - Vaults
  *     summary: Download the bytes of a revision of a vault of the authenticated user
- *     description: Download the KDBX file of a vault associated with the authenticated user as it was before one of its updates.
+ *     description: Download the envelope of a vault associated with the authenticated user as it was before one of its updates.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -353,7 +353,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *     tags:
  *       - Vaults
  *     summary: Create a new vault for the authenticated user
- *     description: Upload a new KDBX file for the authenticated user. Its name comes from the X-Vault-Name header, its bytes from the body. The vault starts at version 1.
+ *     description: Upload a new vault for the authenticated user. Its name comes from the X-Vault-Name header, its bytes (an envelope encrypted on the device) from the body. The vault starts at version 1.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -378,7 +378,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *             schema:
  *               $ref: '#/components/schemas/Vaults'
  *       400:
- *         description: Bad request. The name is invalid or the body is not a KDBX file.
+ *         description: Bad request. The name is invalid or the body is not a vault envelope.
  *         content:
  *           application/json:
  *             schema:
@@ -390,7 +390,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *             schema:
  *               $ref: '#/components/schemas/error401'
  *       403:
- *         description: Forbidden. The user already has the maximum number of vaults (20), the deleted vaults not yet purged included.
+ *         description: Forbidden. The user already has the maximum number of vaults (20) that are not deleted. A deleted vault never blocks a creation, as it is purged first, from the one deleted first.
  *         content:
  *           application/json:
  *             schema:
@@ -402,7 +402,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *             schema:
  *               $ref: '#/components/schemas/error409'
  *       413:
- *         description: Payload too large. The KDBX file exceeds 32 MiB.
+ *         description: Payload too large. The vault exceeds 32 MiB.
  *         content:
  *           application/json:
  *             schema:
@@ -516,7 +516,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *     tags:
  *       - Vaults
  *     summary: Replace the bytes of a vault of the authenticated user
- *     description: Upload the new KDBX file of a vault associated with the authenticated user. The If-Match header carries the version the client last saw. If it is still the current one, the previous bytes are archived as a revision, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again.
+ *     description: Upload the new envelope of a vault associated with the authenticated user. The If-Match header carries the version the client last saw. If it is still the current one, the previous bytes are archived as a revision, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -548,7 +548,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/Vaults'
  *       400:
- *         description: Bad request. The If-Match header is invalid or the body is not a KDBX file.
+ *         description: Bad request. The If-Match header is invalid or the body is not a vault envelope.
  *         content:
  *           application/json:
  *             schema:
@@ -572,7 +572,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/Vaults'
  *       413:
- *         description: Payload too large. The KDBX file exceeds 32 MiB.
+ *         description: Payload too large. The vault exceeds 32 MiB.
  *         content:
  *           application/json:
  *             schema:

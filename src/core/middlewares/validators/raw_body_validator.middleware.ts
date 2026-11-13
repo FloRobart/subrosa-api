@@ -4,8 +4,14 @@ import { BODY_COMPRESSED_ERROR_TYPE, BODY_TOO_LARGE_ERROR_TYPE, buildCompressedB
 
 
 
-/* Every KDBX file starts with these bytes, whatever its version (KDBX 3 or 4) */
-const KDBX_MAGIC_BYTES = Buffer.from([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5]);
+/* The application never sends a KeePass file as is: it wraps it in an envelope encrypted on the device
+   (SubRosa Vault Envelope, "SRVE" then the version byte). The API only checks these 5 bytes: the rest of
+   the envelope (salt, nonce, ciphertext, authentication tag) is opaque to it, by design */
+const ENVELOPE_MAGIC_BYTES = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01]);
+
+/* Header of the envelope (magic bytes, version, salt, nonce) and the authentication tag that ends it:
+   nothing shorter can be an envelope */
+const ENVELOPE_MIN_BYTES = 49 + 16;
 
 /* Largest vault accepted: a KeePass file weighs a few hundred kilobytes, or a few megabytes with attachments */
 export const MAX_VAULT_CONTENT_BYTES = 32 * 1024 * 1024;
@@ -17,10 +23,10 @@ const rawBodyParser = express.raw({ type: "application/octet-stream", limit: MAX
 
 
 /**
- * Middleware reading the raw body of the request as a KDBX file, then adding it in req.body.validatedData.content.
+ * Middleware reading the raw body of the request as a vault envelope, then adding it in req.body.validatedData.content.
  * The raw body parser replaces req.body with the bytes: the rest of the body (the user, the data validated
  * so far) is restored around them.
- * @throws AppError with status 400 if the body is not a KDBX file, 413 if it is larger than MAX_VAULT_CONTENT_BYTES,
+ * @throws AppError with status 400 if the body is not a vault envelope, 413 if it is larger than MAX_VAULT_CONTENT_BYTES,
  * 415 if it is compressed.
  */
 export const rawBodyValidator = (req: Request, res: Response, next: NextFunction) => {
@@ -34,7 +40,7 @@ export const rawBodyValidator = (req: Request, res: Response, next: NextFunction
         if (error) { next(toAppError(error)); return; }
 
         try {
-            const content = parseKdbxContent(parsedBody);
+            const content = parseEnvelopeContent(parsedBody);
             req.body = { ...bodyBeforeParsing, validatedData: { ...bodyBeforeParsing?.validatedData, content } };
             next();
         } catch (validationError) {
@@ -45,14 +51,15 @@ export const rawBodyValidator = (req: Request, res: Response, next: NextFunction
 
 
 /**
- * Checks that a body is a KDBX file: a Buffer that is not empty and starts with the KDBX magic bytes.
+ * Checks that a body is a vault envelope: a Buffer at least as long as an empty envelope, starting with the
+ * magic bytes and the version of the envelope. A check of form only: the API cannot open an envelope.
  * @param body The body read by the raw body parser
  * @returns The body, as a Buffer
- * @throws AppError with status 400 if the body is not a KDBX file
+ * @throws AppError with status 400 if the body is not a vault envelope
  */
-function parseKdbxContent(body: unknown): Buffer {
-    if (!Buffer.isBuffer(body) || body.length === 0) throw new AppError("Invalid KDBX file", 400);
-    if (!body.subarray(0, KDBX_MAGIC_BYTES.length).equals(KDBX_MAGIC_BYTES)) throw new AppError("Invalid KDBX file", 400);
+function parseEnvelopeContent(body: unknown): Buffer {
+    if (!Buffer.isBuffer(body) || body.length < ENVELOPE_MIN_BYTES) throw new AppError("Invalid vault file", 400);
+    if (!body.subarray(0, ENVELOPE_MAGIC_BYTES.length).equals(ENVELOPE_MAGIC_BYTES)) throw new AppError("Invalid vault file", 400);
 
     return body;
 }
@@ -64,7 +71,7 @@ function parseKdbxContent(body: unknown): Buffer {
  * otherwise the error itself for the error middleware
  */
 function toAppError(error: unknown): unknown {
-    if (isBodyParserError(error, BODY_TOO_LARGE_ERROR_TYPE)) return new AppError("KDBX file too large", 413);
+    if (isBodyParserError(error, BODY_TOO_LARGE_ERROR_TYPE)) return new AppError("Vault file too large", 413);
     if (isBodyParserError(error, BODY_COMPRESSED_ERROR_TYPE)) return buildCompressedBodyError();
 
     return error;

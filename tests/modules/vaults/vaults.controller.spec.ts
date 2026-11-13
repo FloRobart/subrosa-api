@@ -26,8 +26,9 @@ const OTHER_USER_ID = 999;
 
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
-const KDBX_CONTENT = Buffer.from([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01]);
-const KDBX_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+/* An envelope sealed by the application: its magic bytes, its version, then 60 opaque bytes */
+const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01, ...new Array(60).fill(0x5A)]);
+const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 
 
@@ -36,11 +37,11 @@ const KDBX_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca49
  */
 describe('Vaults controller tests', () => {
     it('Creates the vault for the authenticated user, with the name of the header and the bytes of the body', async () => {
-        const request = buildRequest({ headers: { 'x-vault-name': VAULT_NAME }, content: KDBX_CONTENT });
+        const request = buildRequest({ headers: { 'x-vault-name': VAULT_NAME }, content: VAULT_CONTENT });
 
         await VaultsController.insertVault(request, buildResponse(), jest.fn());
 
-        expect(VaultsService.insertVault).toHaveBeenCalledWith({ user_id: AUTHENTICATED_USER.id, name: VAULT_NAME, content: KDBX_CONTENT });
+        expect(VaultsService.insertVault).toHaveBeenCalledWith({ user_id: AUTHENTICATED_USER.id, name: VAULT_NAME, content: VAULT_CONTENT });
     });
 
 
@@ -56,12 +57,12 @@ describe('Vaults controller tests', () => {
     it('Answers 409 with the current vault when the client updating the bytes is not up to date', async () => {
         const currentVault = { id: VAULT_ID, version: 3 };
         updateVaultContentMock.mockResolvedValue({ conflict: true, vault: currentVault });
-        const request = buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 2 }, content: KDBX_CONTENT });
+        const request = buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 2 }, content: VAULT_CONTENT });
         const response = buildResponse();
 
         await VaultsController.updateVaultContent(request, response, jest.fn());
 
-        expect(VaultsService.updateVaultContent).toHaveBeenCalledWith({ id: VAULT_ID, user_id: AUTHENTICATED_USER.id, content: KDBX_CONTENT, expected_version: 2 });
+        expect(VaultsService.updateVaultContent).toHaveBeenCalledWith({ id: VAULT_ID, user_id: AUTHENTICATED_USER.id, content: VAULT_CONTENT, expected_version: 2 });
         expect(response.status).toHaveBeenCalledWith(409);
         expect(response.json).toHaveBeenCalledWith(currentVault);
     });
@@ -72,7 +73,7 @@ describe('Vaults controller tests', () => {
         updateVaultContentMock.mockResolvedValue({ conflict: false, vault: updatedVault });
         const response = buildResponse();
 
-        await VaultsController.updateVaultContent(buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 3 }, content: KDBX_CONTENT }), response, jest.fn());
+        await VaultsController.updateVaultContent(buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 3 }, content: VAULT_CONTENT }), response, jest.fn());
 
         expect(response.status).toHaveBeenCalledWith(200);
         expect(response.json).toHaveBeenCalledWith(updatedVault);
@@ -80,7 +81,7 @@ describe('Vaults controller tests', () => {
 
 
     it('Sends the bytes of a vault with the headers describing them, and its name as the file to save', async () => {
-        selectVaultContentMock.mockResolvedValue({ id: VAULT_ID, name: '密码.kdbx', version: 3, content_sha256: KDBX_CONTENT_SHA256, content: KDBX_CONTENT });
+        selectVaultContentMock.mockResolvedValue({ id: VAULT_ID, name: '密码.kdbx', version: 3, content_sha256: VAULT_CONTENT_SHA256, content: VAULT_CONTENT });
         const response = buildResponse();
 
         await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }), response, jest.fn());
@@ -91,9 +92,9 @@ describe('Vaults controller tests', () => {
             'Content-Type': 'application/octet-stream',
             'ETag': '"3"',
             'X-Vault-Version': '3',
-            'X-Vault-Sha256': KDBX_CONTENT_SHA256,
+            'X-Vault-Sha256': VAULT_CONTENT_SHA256,
         });
-        expect(response.send).toHaveBeenCalledWith(KDBX_CONTENT);
+        expect(response.send).toHaveBeenCalledWith(VAULT_CONTENT);
     });
 
 

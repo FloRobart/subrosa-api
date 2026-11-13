@@ -10,7 +10,8 @@ import { Vault, VaultContent, VaultContentDigest, VaultContentUpdate, VaultConte
 
 
 /* A vault weighs up to 32 MiB and keeps 10 revisions: without this limit, a single account could fill the disk.
-   A deleted vault counts until it is purged: it keeps its bytes and its revisions until then */
+   A deleted vault counts until it is purged, as it keeps its bytes and its revisions until then. A user at the
+   limit who creates a vault never waits: the deleted vaults are purged first, from the one deleted first */
 const MAX_VAULTS_PER_USER = 20;
 
 /* Revisions kept for each vault, to get a previous version back after a wrong synchronization */
@@ -119,11 +120,12 @@ export async function selectVaultRevisionContent(userId: number, vaultId: string
  * Insert a new vault for a user, with the digest of its bytes.
  * The vaults of the user are counted and the new one is inserted in one transaction, on the vaults of the
  * user locked: two creations sent at the same time cannot both pass the limit. The vaults whose retention
- * delay is over are purged first, so that they do not count.
+ * delay is over are purged first, so that they do not count. When the user is still at the limit, the deleted
+ * vaults are purged before their retention delay is over, from the one deleted first, to make room.
  * @param vaultInsert The vault to insert.
  * @returns The newly created Vault object, without its bytes.
- * @throws AppError 403 if the user already has too many vaults, 409 if the user already has a vault with this
- * name, or if there is an issue inserting the vault.
+ * @throws AppError 403 if the user already has too many vaults that are not deleted, 409 if the user already
+ * has a vault with this name, or if there is an issue inserting the vault.
  */
 export async function insertVault(vaultInsert: VaultInsert): Promise<Vault> {
     try {
@@ -132,7 +134,7 @@ export async function insertVault(vaultInsert: VaultInsert): Promise<Vault> {
         const vault = await Database.transaction(async (execute): Promise<Vault> => {
             await VaultsRepository.lockVaultsOfUser(execute, vaultInsert.user_id);
             await VaultsRepository.purgeExpiredVaults(execute, vaultInsert.user_id, VAULT_RETENTION_DAYS);
-            await checkVaultsLimit(execute, vaultInsert.user_id);
+            await makeRoomForNewVault(execute, vaultInsert.user_id);
 
             return VaultsRepository.insertVault(execute, vaultRow);
         });
@@ -241,14 +243,20 @@ export async function deleteVault(userId: number, vaultId: string): Promise<Vaul
 /* UTILITIES */
 /*===========*/
 /**
- * Refuse a new vault to a user who already has MAX_VAULTS_PER_USER vaults, the deleted ones included.
+ * Make room for a new vault of a user who already has MAX_VAULTS_PER_USER vaults, the deleted ones included:
+ * the deleted vaults are purged, from the one deleted first, until the new vault fits. The user is only
+ * refused when the vaults that are not deleted already fill the limit.
  * @param execute The executor of the transaction creating the vault.
  * @param userId The ID of the user.
- * @throws AppError 403 if the user has reached the limit.
+ * @throws AppError 403 if the user has reached the limit with vaults that are not deleted.
  */
-async function checkVaultsLimit(execute: QueryExecutor, userId: number): Promise<void> {
+async function makeRoomForNewVault(execute: QueryExecutor, userId: number): Promise<void> {
     const vaultsCount = await VaultsRepository.countVaults(execute, userId);
     if (vaultsCount < MAX_VAULTS_PER_USER) return;
+
+    const vaultsToPurgeCount = vaultsCount - MAX_VAULTS_PER_USER + 1;
+    const purgedVaultsCount = await VaultsRepository.purgeOldestDeletedVaults(execute, userId, vaultsToPurgeCount);
+    if (purgedVaultsCount === vaultsToPurgeCount) return;
 
     throw new AppError(`A user cannot have more than ${MAX_VAULTS_PER_USER} vaults`, 403);
 }

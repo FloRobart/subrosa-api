@@ -13,7 +13,7 @@ Si vous découvrez une faille de sécurité, **ne la signalez pas dans une issue
 
 Merci de ne pas exploiter la faille au-delà de ce qui est nécessaire pour la démontrer, et de ne jamais consulter ni modifier les coffres d'un autre utilisateur. Une faille signalée est traitée en priorité, avant tout autre bug.
 
-L'API ne connaît ni le mot de passe principal, ni le contenu des fichiers KeePass : elle ne stocke que des fichiers chiffrés. Un rapport qui montrerait le contraire est le plus urgent de tous.
+L'API ne connaît ni le mot de passe principal, ni le contenu des fichiers KeePass, ni même leur en-tête : elle ne stocke que des enveloppes chiffrées sur l'appareil. Un rapport qui montrerait le contraire est le plus urgent de tous.
 
 ## Report de bug
 

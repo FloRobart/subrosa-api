@@ -15,10 +15,14 @@ jest.mock('../../../../src/core/utils/logger');
 /* User given by the authorization middleware, which runs before the bytes are read */
 const AUTHENTICATED_USER = { id: 42 };
 
-const KDBX_MAGIC_BYTES = [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5];
+/* First bytes of an envelope sealed by the application: "SRVE" then the version */
+const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x01];
 
-/* First bytes of a ZIP file: a valid file, but not a KDBX one */
-const ZIP_MAGIC_BYTES = [0x50, 0x4B, 0x03, 0x04];
+/* Smallest envelope: its 49-byte header and the 16-byte authentication tag */
+const ENVELOPE_MIN_LENGTH = 65;
+
+/* First bytes of a KeePass file: what the application stores on the device, never what it sends */
+const KDBX_MAGIC_BYTES = [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5];
 
 
 
@@ -45,19 +49,26 @@ describe('Raw body validator tests', () => {
     it('Refuses an empty body', async () => {
         const response = await postContent(url, new Uint8Array(0));
 
-        expect(response).toEqual({ status: 400, body: 'Invalid KDBX file' });
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
+    });
+
+
+    it('Refuses a body shorter than an empty envelope', async () => {
+        const response = await postContent(url, buildEnvelopeContent(ENVELOPE_MIN_LENGTH - 1));
+
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
     });
 
 
     it('Refuses a body larger than 32 MiB', async () => {
-        const response = await postContent(url, buildKdbxContent(MAX_VAULT_CONTENT_BYTES + 1));
+        const response = await postContent(url, buildEnvelopeContent(MAX_VAULT_CONTENT_BYTES + 1));
 
-        expect(response).toEqual({ status: 413, body: 'KDBX file too large' });
+        expect(response).toEqual({ status: 413, body: 'Vault file too large' });
     });
 
 
     it('Refuses a body compressed with gzip, without inflating it', async () => {
-        const compressedContent = new Uint8Array(gzipSync(buildKdbxContent(64)));
+        const compressedContent = new Uint8Array(gzipSync(buildEnvelopeContent(ENVELOPE_MIN_LENGTH)));
 
         const response = await postContent(url, compressedContent, { 'Content-Encoding': 'gzip' });
 
@@ -66,7 +77,7 @@ describe('Raw body validator tests', () => {
 
 
     it('Refuses a body compressed with brotli, without inflating it', async () => {
-        const compressedContent = new Uint8Array(brotliCompressSync(buildKdbxContent(64)));
+        const compressedContent = new Uint8Array(brotliCompressSync(buildEnvelopeContent(ENVELOPE_MIN_LENGTH)));
 
         const response = await postContent(url, compressedContent, { 'Content-Encoding': 'br' });
 
@@ -74,10 +85,23 @@ describe('Raw body validator tests', () => {
     });
 
 
-    it('Refuses a body that does not start with the KDBX magic bytes', async () => {
-        const response = await postContent(url, new Uint8Array([...ZIP_MAGIC_BYTES, 0x0A, 0x00, 0x00, 0x00]));
+    it('Refuses a KeePass file sent without its envelope', async () => {
+        const kdbxContent = new Uint8Array(ENVELOPE_MIN_LENGTH);
+        kdbxContent.set(KDBX_MAGIC_BYTES);
 
-        expect(response).toEqual({ status: 400, body: 'Invalid KDBX file' });
+        const response = await postContent(url, kdbxContent);
+
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
+    });
+
+
+    it('Refuses an envelope of an unknown version', async () => {
+        const unknownVersion = buildEnvelopeContent(ENVELOPE_MIN_LENGTH);
+        unknownVersion[4] = 0x02;
+
+        const response = await postContent(url, unknownVersion);
+
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
     });
 
 
@@ -87,12 +111,12 @@ describe('Raw body validator tests', () => {
 
         const response = await postContent(url, jsonBody, { 'Content-Type': 'application/json' });
 
-        expect(response).toEqual({ status: 400, body: 'Invalid KDBX file' });
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
     });
 
 
-    it('Gives a KDBX file to the route, with the user of the request', async () => {
-        const content = buildKdbxContent(64);
+    it('Gives an envelope to the route, with the user of the request', async () => {
+        const content = buildEnvelopeContent(ENVELOPE_MIN_LENGTH + 64);
 
         const response = await postContent(url, content);
 
@@ -124,13 +148,13 @@ function buildApp(): Express {
 }
 
 /**
- * Builds bytes that start like a KDBX file.
+ * Builds bytes that start like an envelope sealed by the application.
  * @param length The number of bytes
  * @returns The bytes
  */
-function buildKdbxContent(length: number): Uint8Array<ArrayBuffer> {
+function buildEnvelopeContent(length: number): Uint8Array<ArrayBuffer> {
     const content = new Uint8Array(length);
-    content.set(KDBX_MAGIC_BYTES);
+    content.set(ENVELOPE_MAGIC_BYTES);
 
     return content;
 }
