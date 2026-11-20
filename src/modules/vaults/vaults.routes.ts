@@ -6,7 +6,7 @@ import { ifMatchValidator } from "../../core/middlewares/validators/if_match_val
 import { paramsValidator } from "../../core/middlewares/validators/params_query_validator.middleware";
 import { rawBodyValidator } from "../../core/middlewares/validators/raw_body_validator.middleware";
 import { userWriteLimiter } from "../../core/middlewares/user_write_limiter.middleware";
-import { contentConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
+import { contentConcurrencyLimiter, userContentConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
 import { VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsRevisionsIdSchema, VaultsUpdateBodySchema } from "./vaults.schema";
 
 
@@ -172,6 +172,18 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error404'
+ *       429:
+ *         description: Too many requests. The user already has the maximum number of requests in progress on the content routes, try again after the number of seconds given by the Retry-After header.
+ *         headers:
+ *           Retry-After:
+ *             description: Seconds to wait before trying again
+ *             schema:
+ *               type: integer
+ *               example: 1
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error429'
  *       500:
  *         description: Internal server error. Please create an issue on Github
  *         content:
@@ -191,7 +203,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.get('/:id/content', contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), VaultsController.selectVaultContent);
+router.get('/:id/content', userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), VaultsController.selectVaultContent);
 
 
 /**
@@ -321,6 +333,18 @@ router.get('/:id/revisions', paramsValidator(VaultsIdSchema), VaultsController.s
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error404'
+ *       429:
+ *         description: Too many requests. The user already has the maximum number of requests in progress on the content routes, try again after the number of seconds given by the Retry-After header.
+ *         headers:
+ *           Retry-After:
+ *             description: Seconds to wait before trying again
+ *             schema:
+ *               type: integer
+ *               example: 1
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error429'
  *       500:
  *         description: Internal server error. Please create an issue on Github
  *         content:
@@ -340,7 +364,7 @@ router.get('/:id/revisions', paramsValidator(VaultsIdSchema), VaultsController.s
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, paramsValidator(VaultsRevisionsIdSchema), VaultsController.selectVaultRevisionContent);
+router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsRevisionsIdSchema), VaultsController.selectVaultRevisionContent);
 
 
 /*========*/
@@ -414,7 +438,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *             schema:
  *               $ref: '#/components/schemas/error415'
  *       429:
- *         description: Too many requests. The IP address exceeded its number of requests, or the user its number of uploads.
+ *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of requests in progress on the content routes.
  *         content:
  *           application/json:
  *             schema:
@@ -438,7 +462,7 @@ router.get('/:id/revisions/:revisionId/content', contentConcurrencyLimiter, para
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.post('/', userWriteLimiter, contentConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
+router.post('/', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
 
 
 /*========*/
@@ -590,7 +614,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/error428'
  *       429:
- *         description: Too many requests. The IP address exceeded its number of requests, or the user its number of uploads.
+ *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of requests in progress on the content routes.
  *         content:
  *           application/json:
  *             schema:
@@ -614,7 +638,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.put('/:id/content', userWriteLimiter, contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
+router.put('/:id/content', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
 
 
 /**

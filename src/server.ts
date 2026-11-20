@@ -2,6 +2,7 @@ import http from 'http';
 import app from './app';
 import { Database } from './core/models/Database.model';
 import AppConfig from './config/AppConfig';
+import { startPurgeDeletedVaultsJob } from './core/cron/purge_deleted_vaults.job';
 import * as logger from './core/utils/logger';
 
 
@@ -40,4 +41,10 @@ import * as logger from './core/utils/logger';
         logger.error(error);
         process.exit(1);
     });
+
+
+    /*===========*/
+    /* Cron jobs */
+    /*===========*/
+    startPurgeDeletedVaultsJob();
 })();

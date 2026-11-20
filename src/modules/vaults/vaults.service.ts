@@ -5,7 +5,7 @@ import { AppError } from '../../core/models/AppError.model';
 import { Database, poolExecutor, QueryExecutor } from '../../core/models/Database.model';
 import * as VaultsRepository from './vaults.repository';
 import { VaultsContentSchema, VaultsRevisionsContentSchema, VaultsRevisionsSchema, VaultsSchema } from './vaults.schema';
-import { Vault, VaultContent, VaultContentDigest, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultRevision, VaultRevisionContent, VaultRevisionInsert, VaultUpdate } from './vaults.types';
+import { Vault, VaultContent, VaultContentDigest, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultRevision, VaultRevisionContent, VaultUpdate } from './vaults.types';
 
 
 
@@ -17,8 +17,8 @@ const MAX_VAULTS_PER_USER = 20;
 /* Revisions kept for each vault, to get a previous version back after a wrong synchronization */
 const MAX_REVISIONS_PER_VAULT = 10;
 
-/* Days a deleted vault can be restored. The expired vaults of a user are purged when the user lists,
-   creates or deletes a vault: the API has no scheduled task */
+/* Days a deleted vault can be restored. The expired vaults of every user are purged at a regular interval
+   (see purge_deleted_vaults.job.ts), and the ones of a user also when the user lists, creates or deletes a vault */
 const VAULT_RETENTION_DAYS = AppConfig.vault_retention_days;
 
 
@@ -170,6 +170,7 @@ export async function updateVault(vaultUpdate: VaultUpdate): Promise<Vault> {
  * The previous bytes are archived as a revision and the version of the vault grows by one. A client holding
  * an older version gets the current vault back instead, to synchronize before trying again.
  * Everything happens in one transaction, on a locked vault: two devices cannot update it at the same time.
+ * The previous bytes are archived inside the database: only the new ones go through the memory of the API.
  * @param vaultContentUpdate The vault to update, with its new bytes and the version the client last saw.
  * @returns The updated Vault object, or the current one when the client was not up to date (conflict).
  * @throws AppError 404 if the user has no vault with this ID, or if there is an issue updating the vault.
@@ -183,14 +184,13 @@ export async function updateVaultContent(vaultContentUpdate: VaultContentUpdate)
             const currentVault = await VaultsRepository.selectVaultForUpdate(execute, vaultContent.user_id, vaultContent.id);
             if (currentVault.version !== expected_version) return { conflict: true, vault: currentVault };
 
-            await VaultsRepository.insertVaultRevision(execute, buildRevision(currentVault));
+            await VaultsRepository.archiveVaultContent(execute, currentVault.id);
             const updatedVault = await VaultsRepository.updateVaultContent(execute, { ...vaultContent, ...digest });
             await VaultsRepository.deleteVaultRevisionsBeyond(execute, vaultContent.id, MAX_REVISIONS_PER_VAULT);
 
             return { conflict: false, vault: updatedVault };
         });
 
-        /* The schema of the metadata leaves the bytes of the current vault out of the answer of a conflict */
         return { conflict: result.conflict, vault: VaultsSchema.parse(result.vault) };
     } catch (error) {
         throw (error instanceof ZodError) ? new AppError("Failed to parse vault", 500) : error;
@@ -239,6 +239,17 @@ export async function deleteVault(userId: number, vaultId: string): Promise<Vaul
 
 
 
+/**
+ * Delete for good the deleted vaults of every user whose retention delay is over, with their revisions.
+ * @returns The number of vaults purged.
+ * @throws AppError if there is an issue purging the vaults.
+ */
+export async function purgeExpiredVaultsOfAllUsers(): Promise<number> {
+    return VaultsRepository.purgeExpiredVaultsOfAllUsers(VAULT_RETENTION_DAYS);
+}
+
+
+
 /*===========*/
 /* UTILITIES */
 /*===========*/
@@ -274,17 +285,3 @@ function digestContent(content: Buffer): VaultContentDigest {
     };
 }
 
-/**
- * Build the revision archiving the current bytes of a vault, before they are replaced.
- * @param vault The vault with its current bytes
- * @returns The revision to insert
- */
-function buildRevision(vault: VaultContent): VaultRevisionInsert {
-    return {
-        vault_id: vault.id,
-        version: vault.version,
-        content: vault.content,
-        content_sha256: vault.content_sha256,
-        size_bytes: vault.size_bytes,
-    };
-}

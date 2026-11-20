@@ -28,6 +28,8 @@ interface AppConfigInterface {
     /* Vaults */
     /* Days a deleted vault can be restored, before it is purged with its revisions */
     readonly vault_retention_days: number;
+    /* Interval between two purges of the deleted vaults whose retention delay is over, in milliseconds */
+    readonly vault_purge_interval: number;
 
     /* Rate Limiting */
     readonly request_limit_per_second: number;
@@ -37,6 +39,8 @@ interface AppConfigInterface {
     readonly user_write_limit_window: number;
     /* Number of requests the content routes handle at the same time: each one holds a vault in memory */
     readonly max_concurrent_content_requests: number;
+    /* Number of requests of a single user the content routes handle at the same time */
+    readonly max_concurrent_content_requests_per_user: number;
 
     /* Authentication */
     readonly auth_app_url: string;
@@ -112,6 +116,7 @@ const config: AppConfigInterface = {
 
     /* Vaults */
     vault_retention_days: Math.round(Number(process.env.VAULT_RETENTION_DAYS)) || 30,
+    vault_purge_interval: readDuration('VAULT_PURGE_INTERVAL', "1h"),
 
     /* Rate Limiting */
     request_limit_per_second: Math.round(Number(process.env.REQUEST_LIMIT_PER_SECOND)) || 10,
@@ -119,6 +124,7 @@ const config: AppConfigInterface = {
     user_write_limit: Math.round(Number(process.env.USER_WRITE_LIMIT)) || 60,
     user_write_limit_window: readDuration('USER_WRITE_LIMIT_WINDOW', "10min"),
     max_concurrent_content_requests: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS)) || 4,
+    max_concurrent_content_requests_per_user: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS_PER_USER)) || 2,
 
     /* Authentication */
     auth_app_url: process.env.AUTH_APP_URL || 'http://localhost:26001',

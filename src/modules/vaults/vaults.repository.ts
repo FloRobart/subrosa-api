@@ -1,6 +1,6 @@
 import { AppError } from "../../core/models/AppError.model";
 import { Database, QueryExecutor, UniqueViolationError } from "../../core/models/Database.model";
-import { Vault, VaultContent, VaultContentUpdateRow, VaultInsertRow, VaultRevision, VaultRevisionContent, VaultRevisionInsert, VaultUpdate } from "./vaults.types";
+import { Vault, VaultContent, VaultContentUpdateRow, VaultInsertRow, VaultRevision, VaultRevisionContent, VaultUpdate } from "./vaults.types";
 
 
 
@@ -82,20 +82,22 @@ export async function selectVaultContent(userId: number, vaultId: string): Promi
 }
 
 /**
- * Get a vault of a user with its bytes, locked until the end of the transaction: no other transaction
- * can change it before the new bytes are stored. A deleted vault is not found.
+ * Get a vault of a user, without its bytes, locked until the end of the transaction: no other transaction
+ * can change it before the new bytes are stored. A deleted vault is not found. The bytes stay in the
+ * database: the revision is archived there too (see archiveVaultContent), a vault never goes through the
+ * memory of the API twice for an update.
  * @param execute The executor of the transaction.
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault.
- * @returns The VaultContent object.
+ * @returns The Vault object.
  * @throws AppError 404 if the user has no vault with this ID, or if there is an issue retrieving the vault.
  */
-export async function selectVaultForUpdate(execute: QueryExecutor, userId: number, vaultId: string): Promise<VaultContent> {
+export async function selectVaultForUpdate(execute: QueryExecutor, userId: number, vaultId: string): Promise<Vault> {
     try {
-        const query = `SELECT ${VAULT_METADATA_COLUMNS}, content FROM vaults WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE;`;
+        const query = `SELECT ${VAULT_METADATA_COLUMNS} FROM vaults WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE;`;
         const values = [vaultId, userId];
 
-        const rows = await execute<VaultContent>({ text: query, values });
+        const rows = await execute<Vault>({ text: query, values });
         if (rows.length === 0) { throw new AppError("No vault found", 404); }
 
         return rows[0];
@@ -211,19 +213,20 @@ export async function insertVault(execute: QueryExecutor, vault: VaultInsertRow)
 }
 
 /**
- * Insert a revision of a vault, in the transaction updating its bytes.
- * @param execute The executor of the transaction.
- * @param revision The revision to insert.
- * @throws AppError if there is an issue inserting the revision.
+ * Archive the current bytes of a vault as a revision, in the transaction updating them. The bytes are
+ * copied inside the database: they are never loaded in the memory of the API.
+ * @param execute The executor of the transaction, which locked the vault (see selectVaultForUpdate).
+ * @param vaultId The ID of the vault.
+ * @throws AppError if there is an issue archiving the bytes.
  */
-export async function insertVaultRevision(execute: QueryExecutor, revision: VaultRevisionInsert): Promise<void> {
+export async function archiveVaultContent(execute: QueryExecutor, vaultId: string): Promise<void> {
     try {
-        const query = "INSERT INTO vault_revisions (vault_id, version, content, content_sha256, size_bytes) VALUES ($1, $2, $3, $4, $5);";
-        const values = [revision.vault_id, revision.version, revision.content, revision.content_sha256, revision.size_bytes];
+        const query = "INSERT INTO vault_revisions (vault_id, version, content, content_sha256, size_bytes) SELECT id, version, content, content_sha256, size_bytes FROM vaults WHERE id = $1;";
+        const values = [vaultId];
 
         await execute({ text: query, values });
     } catch (error) {
-        throw (error instanceof AppError) ? error : new AppError("Failed to insert vault revision", 500);
+        throw (error instanceof AppError) ? error : new AppError("Failed to archive vault content", 500);
     }
 }
 
@@ -341,6 +344,26 @@ export async function purgeExpiredVaults(execute: QueryExecutor, userId: number,
         await execute({ text: query, values });
     } catch (error) {
         throw (error instanceof AppError) ? error : new AppError("Failed to purge vaults", 500);
+    }
+}
+
+/**
+ * Delete for good the vaults of every user whose retention delay is over. Their revisions are deleted by
+ * the database (ON DELETE CASCADE). Run at a regular interval (see purge_deleted_vaults.job.ts), so that a
+ * user who never comes back does not keep a deleted vault longer than the retention delay.
+ * @param retentionDays The number of days a deleted vault is kept.
+ * @returns The number of vaults purged.
+ * @throws AppError if there is an issue purging the vaults.
+ */
+export async function purgeExpiredVaultsOfAllUsers(retentionDays: number): Promise<number> {
+    try {
+        const query = "DELETE FROM vaults WHERE deleted_at IS NOT NULL AND deleted_at <= CURRENT_TIMESTAMP - make_interval(days => $1) RETURNING id;";
+        const values = [retentionDays];
+
+        const rows = await Database.execute<{ id: string }>({ text: query, values });
+        return rows.length;
+    } catch (error) {
+        throw (error instanceof AppError) ? error : new AppError("Failed to purge the vaults of every user", 500);
     }
 }
 

@@ -116,6 +116,19 @@ describe('Vaults repository tests', () => {
     });
 
 
+    it('Deletes for good the vaults of every user whose retention delay is over, and counts them', async () => {
+        executeMock.mockResolvedValue([{ id: VAULT_ID }, { id: 'another-vault' }]);
+
+        const purgedVaultsCount = await VaultsRepository.purgeExpiredVaultsOfAllUsers(RETENTION_DAYS);
+
+        expect(executeMock).toHaveBeenCalledWith({
+            text: 'DELETE FROM vaults WHERE deleted_at IS NOT NULL AND deleted_at <= CURRENT_TIMESTAMP - make_interval(days => $1) RETURNING id;',
+            values: [RETENTION_DAYS],
+        });
+        expect(purgedVaultsCount).toBe(2);
+    });
+
+
     it('Deletes for good the deleted vaults of the user that were deleted first, as many as asked at most', async () => {
         const transactionExecute = buildTransactionExecute([{ id: VAULT_ID }]);
 
@@ -163,12 +176,28 @@ describe('Vaults repository tests', () => {
     });
 
 
-    it('Locks the vault for the update only if it belongs to the user and is not deleted, in the transaction', async () => {
-        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, content: VAULT_CONTENT }]);
+    it('Locks the vault for the update only if it belongs to the user and is not deleted, without reading its bytes, in the transaction', async () => {
+        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID, user_id: USER_ID, version: 2 }]);
 
         await VaultsRepository.selectVaultForUpdate(transactionExecute, USER_ID, VAULT_ID);
 
-        expect(transactionExecute).toHaveBeenCalledWith({ text: expect.stringContaining('WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE'), values: [VAULT_ID, USER_ID] });
+        const query = transactionExecute.mock.calls[0][0];
+        expect(query.text).toContain('WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE');
+        expect(query.text).not.toContain('content FROM');
+        expect(query.values).toEqual([VAULT_ID, USER_ID]);
+        expect(executeMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Archives the current bytes of a vault inside the database, in the transaction', async () => {
+        const transactionExecute = buildTransactionExecute([]);
+
+        await VaultsRepository.archiveVaultContent(transactionExecute, VAULT_ID);
+
+        expect(transactionExecute).toHaveBeenCalledWith({
+            text: 'INSERT INTO vault_revisions (vault_id, version, content, content_sha256, size_bytes) SELECT id, version, content, content_sha256, size_bytes FROM vaults WHERE id = $1;',
+            values: [VAULT_ID],
+        });
         expect(executeMock).not.toHaveBeenCalled();
     });
 

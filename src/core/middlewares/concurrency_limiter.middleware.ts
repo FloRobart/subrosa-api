@@ -32,6 +32,49 @@ export const buildConcurrencyLimiter = (maxConcurrentRequests: number): RequestH
 
 
 /**
+ * Builds a middleware limiting the number of requests of a single user handled at the same time by the routes it
+ * protects. It completes the global limit: without it, a single user could hold every place of the global limiter
+ * with slow uploads, and every other user would only get 503 answers. The user is the one given by the authorization
+ * middleware, which runs before: every request carries one.
+ * @param maxConcurrentRequestsPerUser The number of requests of one user handled at the same time
+ * @returns Express middleware answering 429 with a Retry-After header while the user is at the maximum
+ */
+export const buildUserConcurrencyLimiter = (maxConcurrentRequestsPerUser: number): RequestHandler => {
+    const inFlightRequestsByUser = new Map<number, number>();
+
+    return (req: Request, res: Response, next: NextFunction) => {
+        const userId: number = req.body.user.id;
+        const inFlightRequests = inFlightRequestsByUser.get(userId) ?? 0;
+        if (inFlightRequests >= maxConcurrentRequestsPerUser) {
+            res.status(429).set("Retry-After", RETRY_AFTER_SECONDS).json({ error: "Too many requests of this user in progress, please try again later." });
+            return;
+        }
+
+        inFlightRequestsByUser.set(userId, inFlightRequests + 1);
+        releaseOnce(res, () => { releaseUserPlace(inFlightRequestsByUser, userId); });
+        next();
+    };
+};
+
+
+/**
+ * Frees a place of a user. A user without any request in progress is forgotten: the map only holds the users
+ * whose requests are being handled.
+ * @param inFlightRequestsByUser The number of requests in progress of each user
+ * @param userId The user whose request ended
+ */
+function releaseUserPlace(inFlightRequestsByUser: Map<number, number>, userId: number) {
+    const remainingRequests = (inFlightRequestsByUser.get(userId) ?? 1) - 1;
+    if (remainingRequests <= 0) {
+        inFlightRequestsByUser.delete(userId);
+        return;
+    }
+
+    inFlightRequestsByUser.set(userId, remainingRequests);
+}
+
+
+/**
  * Calls release when the response is finished or when its connection is closed, whichever comes first, and only once:
  * Node emits both events for a response that was sent, and only "close" for a client that left before the answer.
  * @param res The response to watch
@@ -58,3 +101,12 @@ function releaseOnce(res: Response, release: () => void) {
  * @module middlewares/contentConcurrencyLimiter
  */
 export const contentConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_concurrent_content_requests);
+
+
+/**
+ * Concurrency limiter of the content routes for each user, placed before the global one: a user at the maximum
+ * never takes a place of the other users.
+ *
+ * @module middlewares/userContentConcurrencyLimiter
+ */
+export const userContentConcurrencyLimiter = buildUserConcurrencyLimiter(AppConfig.max_concurrent_content_requests_per_user);

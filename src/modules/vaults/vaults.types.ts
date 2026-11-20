@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { VaultsSchema, VaultsContentSchema, VaultsContentDigestSchema, VaultsRevisionsSchema, VaultsRevisionsContentSchema, VaultsInsertSchema, VaultsInsertRowSchema, VaultsRevisionsInsertSchema, VaultsUpdateSchema, VaultsContentUpdateSchema, VaultsContentUpdateRowSchema } from "./vaults.schema";
+import { VaultsSchema, VaultsContentSchema, VaultsContentDigestSchema, VaultsRevisionsSchema, VaultsRevisionsContentSchema, VaultsInsertSchema, VaultsInsertRowSchema, VaultsUpdateSchema, VaultsContentUpdateSchema, VaultsContentUpdateRowSchema } from "./vaults.schema";
 
 
 /* SELECT */
@@ -12,7 +12,6 @@ export type VaultRevisionContent = z.infer<typeof VaultsRevisionsContentSchema>;
 /* INSERT */
 export type VaultInsert = z.infer<typeof VaultsInsertSchema>;
 export type VaultInsertRow = z.infer<typeof VaultsInsertRowSchema>;
-export type VaultRevisionInsert = z.infer<typeof VaultsRevisionsInsertSchema>;
 
 /* UPDATE */
 export type VaultUpdate = z.infer<typeof VaultsUpdateSchema>;

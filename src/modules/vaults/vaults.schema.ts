@@ -124,14 +124,6 @@ export const VaultsInsertSchema = VaultsSchema.pick({
 /* New vault with the digest of its bytes, as the service gives it to the repository */
 export const VaultsInsertRowSchema = VaultsInsertSchema.extend(VaultsContentDigestSchema.shape);
 
-/* Revision archived before the bytes of a vault change, as the service gives it to the repository */
-export const VaultsRevisionsInsertSchema = VaultsRevisionsSchema.omit({
-    id: true,
-    created_at: true,
-}).extend({
-    content: VaultContentBytesSchema,
-});
-
 
 
 /*========*/
