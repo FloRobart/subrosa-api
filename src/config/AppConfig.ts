@@ -41,6 +41,8 @@ interface AppConfigInterface {
     readonly max_concurrent_content_requests: number;
     /* Number of requests of a single user the content routes handle at the same time */
     readonly max_concurrent_content_requests_per_user: number;
+    /* Number of uploads handled at the same time: each one holds its vault two or three times in memory */
+    readonly max_concurrent_uploads: number;
 
     /* Authentication */
     readonly auth_app_url: string;
@@ -125,6 +127,7 @@ const config: AppConfigInterface = {
     user_write_limit_window: readDuration('USER_WRITE_LIMIT_WINDOW', "10min"),
     max_concurrent_content_requests: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS)) || 4,
     max_concurrent_content_requests_per_user: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS_PER_USER)) || 2,
+    max_concurrent_uploads: Math.round(Number(process.env.MAX_CONCURRENT_UPLOADS)) || 2,
 
     /* Authentication */
     auth_app_url: process.env.AUTH_APP_URL || 'http://localhost:26001',

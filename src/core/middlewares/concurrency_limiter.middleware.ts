@@ -104,6 +104,16 @@ export const contentConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_c
 
 
 /**
+ * Concurrency limiter of the uploads (POST /vaults, PUT /vaults/:id/content), placed after the one of the content
+ * routes. A download only holds one chunk of a vault in memory, while an upload holds the whole vault two or three
+ * times (the body, then the query sending it to the database): the uploads are the ones that fill the memory.
+ *
+ * @module middlewares/uploadConcurrencyLimiter
+ */
+export const uploadConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_concurrent_uploads);
+
+
+/**
  * Concurrency limiter of the content routes for each user, placed before the global one: a user at the maximum
  * never takes a place of the other users.
  *

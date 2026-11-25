@@ -1,13 +1,17 @@
 import { z } from "zod";
-import { VaultsSchema, VaultsContentSchema, VaultsContentDigestSchema, VaultsRevisionsSchema, VaultsRevisionsContentSchema, VaultsInsertSchema, VaultsInsertRowSchema, VaultsUpdateSchema, VaultsContentUpdateSchema, VaultsContentUpdateRowSchema } from "./vaults.schema";
+import { VaultsSchema, VaultsContentDigestSchema, VaultsRevisionsSchema, VaultsRevisionsWithNameSchema, VaultsInsertSchema, VaultsInsertRowSchema, VaultsUpdateSchema, VaultsContentUpdateSchema, VaultsContentUpdateRowSchema } from "./vaults.schema";
 
 
 /* SELECT */
 export type Vault = z.infer<typeof VaultsSchema>;
-export type VaultContent = z.infer<typeof VaultsContentSchema>;
 export type VaultContentDigest = z.infer<typeof VaultsContentDigestSchema>;
 export type VaultRevision = z.infer<typeof VaultsRevisionsSchema>;
-export type VaultRevisionContent = z.infer<typeof VaultsRevisionsContentSchema>;
+export type VaultRevisionWithName = z.infer<typeof VaultsRevisionsWithNameSchema>;
+
+/* Bytes of a vault or of a revision, read chunk by chunk while they are sent, with what describes them */
+export type VaultContentStream = Pick<Vault, "name" | "version" | "content_sha256" | "size_bytes"> & {
+    chunks: AsyncIterable<Buffer>;
+};
 
 /* INSERT */
 export type VaultInsert = z.infer<typeof VaultsInsertSchema>;

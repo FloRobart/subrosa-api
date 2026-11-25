@@ -113,6 +113,6 @@
  *       properties:
  *         name:
  *           type: string
- *           description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx, without / nor \
+ *           description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx (lower case). The base name holds letters and digits of any script, combining accents, spaces and _ - . ( ) ' only; it starts neither with a dot, a space nor an accent, ends neither with a dot nor a space, and is not a name Windows keeps for a device (CON, NUL, COM1...). Normalized to NFC.
  *           example: "subrosa_keepass_2026-11-09_16-30-12.kdbx"
  */

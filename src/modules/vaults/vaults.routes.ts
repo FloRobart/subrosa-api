@@ -6,7 +6,7 @@ import { ifMatchValidator } from "../../core/middlewares/validators/if_match_val
 import { paramsValidator } from "../../core/middlewares/validators/params_query_validator.middleware";
 import { rawBodyValidator } from "../../core/middlewares/validators/raw_body_validator.middleware";
 import { userWriteLimiter } from "../../core/middlewares/user_write_limiter.middleware";
-import { contentConcurrencyLimiter, userContentConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
+import { contentConcurrencyLimiter, uploadConcurrencyLimiter, userContentConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
 import { VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsRevisionsIdSchema, VaultsUpdateBodySchema } from "./vaults.schema";
 
 
@@ -384,7 +384,7 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *       - in: header
  *         name: X-Vault-Name
  *         required: true
- *         description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx, without / nor \. Sent in UTF-8 when it holds accents or another script.
+ *         description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx (lower case). The base name holds letters and digits of any script, combining accents, spaces and _ - . ( ) ' only; it starts neither with a dot, a space nor an accent, ends neither with a dot nor a space, and is not a name Windows keeps for a device (CON, NUL, COM1...). Normalized to NFC. Sent in UTF-8 when it holds accents or another script.
  *         schema:
  *           type: string
  *           example: "subrosa_keepass_2026-11-09_16-30-12.kdbx"
@@ -462,7 +462,7 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.post('/', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
+router.post('/', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, uploadConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
 
 
 /*========*/
@@ -638,7 +638,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.put('/:id/content', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
+router.put('/:id/content', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, uploadConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
 
 
 /**
@@ -754,6 +754,43 @@ router.post('/:id/restore', paramsValidator(VaultsIdSchema), VaultsController.re
  *               $ref: '#/components/schemas/error500'
  */
 router.delete('/:id', paramsValidator(VaultsIdSchema), VaultsController.deleteVault);
+
+
+/**
+ * @swagger
+ * /vaults:
+ *   delete:
+ *     tags:
+ *       - Vaults
+ *     summary: Delete every vault of the authenticated user for good
+ *     description: Delete for good every vault of the authenticated user, the deleted ones included, with their revisions. Used when the user deletes the account. Unlike DELETE /vaults/{id}, nothing is kept and nothing can be restored.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: The vaults deleted, without their bytes
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: array
+ *               items:
+ *                 $ref: '#/components/schemas/Vaults'
+ *       204:
+ *         description: No content. The user had no vault.
+ *       401:
+ *         description: Unauthorized access.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error401'
+ *       500:
+ *         description: Internal server error. Please create an issue on Github
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error500'
+ */
+router.delete('/', VaultsController.deleteVaults);
 
 
 

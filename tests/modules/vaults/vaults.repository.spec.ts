@@ -40,12 +40,31 @@ describe('Vaults repository tests', () => {
     });
 
 
-    it('Selects a vault, with or without its bytes, only if it belongs to the user and is not deleted', async () => {
+    it('Selects a vault only if it belongs to the user and is not deleted', async () => {
         await VaultsRepository.selectVault(USER_ID, VAULT_ID);
-        await VaultsRepository.selectVaultContent(USER_ID, VAULT_ID);
 
-        expect(executeMock).toHaveBeenNthCalledWith(1, { text: expect.stringContaining('WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL'), values: [VAULT_ID, USER_ID] });
-        expect(executeMock).toHaveBeenNthCalledWith(2, { text: expect.stringContaining('WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL'), values: [VAULT_ID, USER_ID] });
+        expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL'), values: [VAULT_ID, USER_ID] });
+    });
+
+
+    it('Reads a chunk of the bytes of a vault of the user, only at the version of its metadata', async () => {
+        executeMock.mockResolvedValue([{ chunk: VAULT_CONTENT }]);
+
+        const chunk = await VaultsRepository.selectVaultContentChunk(USER_ID, VAULT_ID, 3, 1024, 512);
+
+        expect(executeMock).toHaveBeenCalledWith({
+            text: expect.stringContaining('substring(content FROM $4 FOR $5) AS chunk FROM vaults WHERE id = $1 AND user_id = $2 AND version = $3 AND deleted_at IS NULL'),
+            /* substring() counts the positions from 1 */
+            values: [VAULT_ID, USER_ID, 3, 1025, 512],
+        });
+        expect(chunk).toEqual(VAULT_CONTENT);
+    });
+
+
+    it('Reads no chunk once the vault changed or was deleted', async () => {
+        executeMock.mockResolvedValue([]);
+
+        expect(await VaultsRepository.selectVaultContentChunk(USER_ID, VAULT_ID, 3, 0, 512)).toBeNull();
     });
 
 
@@ -69,12 +88,28 @@ describe('Vaults repository tests', () => {
     });
 
 
-    it('Selects the revisions of a vault, and their bytes, only if the vault belongs to the user and is not deleted', async () => {
+    it('Selects the revisions of a vault, and the chunks of their bytes, only if the vault belongs to the user and is not deleted', async () => {
         await VaultsRepository.selectVaultRevisions(USER_ID, VAULT_ID);
-        await VaultsRepository.selectVaultRevisionContent(USER_ID, VAULT_ID, REVISION_ID);
+        await VaultsRepository.selectVaultRevision(USER_ID, VAULT_ID, REVISION_ID);
+        await VaultsRepository.selectVaultRevisionContentChunk(USER_ID, VAULT_ID, REVISION_ID, 0, 512);
 
         expect(executeMock).toHaveBeenNthCalledWith(1, { text: expect.stringContaining('WHERE vaults.id = $1 AND vaults.user_id = $2 AND vaults.deleted_at IS NULL'), values: [VAULT_ID, USER_ID] });
         expect(executeMock).toHaveBeenNthCalledWith(2, { text: expect.stringContaining('WHERE vault_revisions.id = $1 AND vaults.id = $2 AND vaults.user_id = $3 AND vaults.deleted_at IS NULL'), values: [REVISION_ID, VAULT_ID, USER_ID] });
+        expect(executeMock).toHaveBeenNthCalledWith(3, { text: expect.stringContaining('WHERE vault_revisions.id = $1 AND vaults.id = $2 AND vaults.user_id = $3 AND vaults.deleted_at IS NULL'), values: [REVISION_ID, VAULT_ID, USER_ID, 1, 512] });
+    });
+
+
+    it('Deletes for good every vault of the user, the deleted ones included, in the transaction', async () => {
+        const transactionExecute = buildTransactionExecute([{ id: VAULT_ID }]);
+
+        const deletedVaults = await VaultsRepository.deleteVaults(transactionExecute, USER_ID);
+
+        const query = (transactionExecute as jest.Mock).mock.calls[0][0];
+        expect(query.text).toContain('DELETE FROM vaults WHERE user_id = $1 RETURNING');
+        expect(query.text).not.toContain('deleted_at IS');
+        expect(query.values).toEqual([USER_ID]);
+        expect(deletedVaults).toEqual([{ id: VAULT_ID }]);
+        expect(executeMock).not.toHaveBeenCalled();
     });
 
 

@@ -108,7 +108,7 @@ describe('Application tests', () => {
     beforeEach(() => {
         mockAccessLogLines.length = 0;
         axiosGetMock.mockResolvedValue({ status: 200, data: USER_FROM_AUTHENTICATION_SERVER });
-        executeMock = jest.spyOn(Database, 'execute').mockResolvedValue([STORED_VAULT]);
+        executeMock = jest.spyOn(Database, 'execute').mockImplementation(answerLikeTheDatabase(STORED_VAULT));
         jest.spyOn(Database, 'transaction').mockImplementation((queries) => queries((query) => Database.execute(query)));
     });
 
@@ -204,7 +204,7 @@ describe('Application tests', () => {
     /*=======*/
     describe('Names', () => {
         it('Downloads a vault whose name holds another script, with the name percent-encoded', async () => {
-            executeMock.mockResolvedValue([{ ...STORED_VAULT, name: '密码.kdbx' }]);
+            executeMock.mockImplementation(answerLikeTheDatabase({ ...STORED_VAULT, name: '密码.kdbx' }));
 
             const response = await request(`${url}/vaults/${VAULT_ID}/content`);
 
@@ -215,7 +215,7 @@ describe('Application tests', () => {
 
 
         it('Downloads a vault whose name holds accents, with the name percent-encoded next to an ASCII fallback', async () => {
-            executeMock.mockResolvedValue([{ ...STORED_VAULT, name: 'Mes clés.kdbx' }]);
+            executeMock.mockImplementation(answerLikeTheDatabase({ ...STORED_VAULT, name: 'Mes clés.kdbx' }));
 
             const response = await request(`${url}/vaults/${VAULT_ID}/content`);
 
@@ -233,6 +233,56 @@ describe('Application tests', () => {
 
             expect(response.status).toBe(201);
             expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('INSERT INTO vaults'), values: expect.arrayContaining([name]) });
+        });
+    });
+
+
+    /*===========*/
+    /* DOWNLOADS */
+    /*===========*/
+    describe('Downloads', () => {
+        it('Sends a vault larger than a chunk in several chunks, each one read at the version of the metadata', async () => {
+            const largeContent = Buffer.alloc(2.5 * 1024 * 1024, 0x5A);
+            executeMock.mockImplementation(answerLikeTheDatabase({ ...STORED_VAULT, size_bytes: largeContent.length, content: largeContent }));
+
+            const response = await request(`${url}/vaults/${VAULT_ID}/content`);
+
+            const chunkQueries = executeMock.mock.calls.map(([query]) => query).filter(({ text }) => text.includes('substring('));
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-length')).toBe(String(largeContent.length));
+            expect(Buffer.from(response.body, 'latin1').equals(largeContent)).toBe(true);
+            expect(chunkQueries).toHaveLength(3);
+            expect(chunkQueries.map(({ values }) => values[2])).toEqual([STORED_VAULT.version, STORED_VAULT.version, STORED_VAULT.version]);
+        });
+
+
+        it('Stops the download halfway when the vault changes meanwhile, so that the client never takes it for whole', async () => {
+            const largeContent = Buffer.alloc(1.5 * 1024 * 1024, 0x5A);
+            const changingVault = { ...STORED_VAULT, size_bytes: largeContent.length, content: largeContent };
+            const answerFirstChunkOnly = answerLikeTheDatabase(changingVault);
+            let chunksRead = 0;
+            executeMock.mockImplementation(async (query) => {
+                if (!query.text.includes('substring(')) return answerFirstChunkOnly(query);
+
+                chunksRead++;
+                return chunksRead === 1 ? answerFirstChunkOnly(query) : [];
+            });
+
+            await expect(request(`${url}/vaults/${VAULT_ID}/content`)).rejects.toThrow();
+        });
+    });
+
+
+    /*========================*/
+    /* DELETION OF THE VAULTS */
+    /*========================*/
+    describe('Deletion of every vault', () => {
+        it('Deletes every vault of the user for good, the route of a single vault being apart', async () => {
+            const response = await request(`${url}/vaults`, {}, 'DELETE');
+
+            expect(response.status).toBe(200);
+            expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('DELETE FROM vaults WHERE user_id = $1'), values: [USER_FROM_AUTHENTICATION_SERVER.id] });
+            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('SET deleted_at') }));
         });
     });
 
@@ -255,6 +305,22 @@ describe('Application tests', () => {
 /*=========*/
 /* HELPERS */
 /*=========*/
+/**
+ * Builds an answer to the queries like a database holding a single vault: the requested chunk of its bytes for
+ * the queries of a download, its row for the other ones.
+ * @param vault The vault held by the database, with its bytes
+ * @returns The function answering a query
+ */
+function answerLikeTheDatabase(vault: typeof STORED_VAULT): (query: { text: string, values?: unknown[] }) => Promise<object[]> {
+    return async ({ text, values }) => {
+        if (!text.includes('substring(')) return [vault];
+
+        /* The position given to substring() counts from 1 */
+        const [, , , position, length] = values as number[];
+        return [{ chunk: vault.content.subarray(position - 1, position - 1 + length) }];
+    };
+}
+
 /* Each request gets its own key for the rate limiter of the tests, unless a test gives one */
 let requestsCount = 0;
 

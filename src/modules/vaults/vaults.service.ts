@@ -4,8 +4,8 @@ import AppConfig from '../../config/AppConfig';
 import { AppError } from '../../core/models/AppError.model';
 import { Database, poolExecutor, QueryExecutor } from '../../core/models/Database.model';
 import * as VaultsRepository from './vaults.repository';
-import { VaultsContentSchema, VaultsRevisionsContentSchema, VaultsRevisionsSchema, VaultsSchema } from './vaults.schema';
-import { Vault, VaultContent, VaultContentDigest, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultRevision, VaultRevisionContent, VaultUpdate } from './vaults.types';
+import { VaultsRevisionsSchema, VaultsRevisionsWithNameSchema, VaultsSchema } from './vaults.schema';
+import { Vault, VaultContentDigest, VaultContentStream, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultRevision, VaultUpdate } from './vaults.types';
 
 
 
@@ -20,6 +20,13 @@ const MAX_REVISIONS_PER_VAULT = 10;
 /* Days a deleted vault can be restored. The expired vaults of every user are purged at a regular interval
    (see purge_deleted_vaults.job.ts), and the ones of a user also when the user lists, creates or deletes a vault */
 const VAULT_RETENTION_DAYS = AppConfig.vault_retention_days;
+
+/* Bytes of a vault read from the database at once: a download only holds one chunk in memory, sent to the
+   client before the next one is read, instead of a whole vault weighing up to 32 MiB */
+const CONTENT_CHUNK_BYTES = 1024 * 1024;
+
+/* Reads the chunk of the bytes starting at offset, null when the bytes changed or are gone */
+type ContentChunkReader = (offset: number, length: number) => Promise<Buffer | null>;
 
 
 
@@ -61,18 +68,22 @@ export async function selectVault(userId: number, vaultId: string): Promise<Vaul
 }
 
 /**
- * Get a vault of a user with its bytes.
+ * Get a vault of a user with its bytes, read chunk by chunk while they are sent (see readContentChunks).
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault.
- * @returns The VaultContent object.
+ * @returns The VaultContentStream object.
  * @throws AppError 404 if the user has no vault with this ID, or if there is an issue retrieving the vault.
  */
-export async function selectVaultContent(userId: number, vaultId: string): Promise<VaultContent> {
+export async function selectVaultContent(userId: number, vaultId: string): Promise<VaultContentStream> {
     try {
-        const vaultContent = await VaultsRepository.selectVaultContent(userId, vaultId);
-        return VaultsContentSchema.parse(vaultContent);
+        const vault = VaultsSchema.parse(await VaultsRepository.selectVault(userId, vaultId));
+        const readChunk: ContentChunkReader = (offset, length) => {
+            return VaultsRepository.selectVaultContentChunk(userId, vaultId, vault.version, offset, length);
+        };
+
+        return { ...describeContent(vault), chunks: readContentChunks(vault.size_bytes, readChunk) };
     } catch (error) {
-        throw (error instanceof ZodError) ? new AppError("Failed to parse vault content", 500) : error;
+        throw (error instanceof ZodError) ? new AppError("Failed to parse vault", 500) : error;
     }
 }
 
@@ -96,19 +107,23 @@ export async function selectVaultRevisions(userId: number, vaultId: string): Pro
 }
 
 /**
- * Get a revision of a vault of a user with its bytes.
+ * Get a revision of a vault of a user with its bytes, read chunk by chunk while they are sent (see readContentChunks).
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault.
  * @param revisionId The ID of the revision.
- * @returns The VaultRevisionContent object.
+ * @returns The VaultContentStream object, named after the vault.
  * @throws AppError 404 if the user has no such revision, or if there is an issue retrieving the revision.
  */
-export async function selectVaultRevisionContent(userId: number, vaultId: string, revisionId: number): Promise<VaultRevisionContent> {
+export async function selectVaultRevisionContent(userId: number, vaultId: string, revisionId: number): Promise<VaultContentStream> {
     try {
-        const revisionContent = await VaultsRepository.selectVaultRevisionContent(userId, vaultId, revisionId);
-        return VaultsRevisionsContentSchema.parse(revisionContent);
+        const revision = VaultsRevisionsWithNameSchema.parse(await VaultsRepository.selectVaultRevision(userId, vaultId, revisionId));
+        const readChunk: ContentChunkReader = (offset, length) => {
+            return VaultsRepository.selectVaultRevisionContentChunk(userId, vaultId, revisionId, offset, length);
+        };
+
+        return { ...describeContent(revision), chunks: readContentChunks(revision.size_bytes, readChunk) };
     } catch (error) {
-        throw (error instanceof ZodError) ? new AppError("Failed to parse vault revision content", 500) : error;
+        throw (error instanceof ZodError) ? new AppError("Failed to parse vault revision", 500) : error;
     }
 }
 
@@ -240,6 +255,29 @@ export async function deleteVault(userId: number, vaultId: string): Promise<Vaul
 
 
 /**
+ * Delete for good every vault of a user, the deleted ones included, with their revisions: the user deletes
+ * the account. Nothing can be restored afterwards. The vaults of the user are locked first: a vault created
+ * at the same time, by another device, cannot outlive the deletion.
+ * @param userId The ID of the user.
+ * @returns The vaults deleted, without their bytes.
+ * @throws AppError if there is an issue deleting the vaults.
+ */
+export async function deleteVaults(userId: number): Promise<Vault[]> {
+    try {
+        const vaults = await Database.transaction(async (execute): Promise<Vault[]> => {
+            await VaultsRepository.lockVaultsOfUser(execute, userId);
+            return VaultsRepository.deleteVaults(execute, userId);
+        });
+
+        return VaultsSchema.array().parse(vaults);
+    } catch (error) {
+        throw (error instanceof ZodError) ? new AppError("Failed to parse vaults (vaults deleted successfully)", 500) : error;
+    }
+}
+
+
+
+/**
  * Delete for good the deleted vaults of every user whose retention delay is over, with their revisions.
  * @returns The number of vaults purged.
  * @throws AppError if there is an issue purging the vaults.
@@ -270,6 +308,41 @@ async function makeRoomForNewVault(execute: QueryExecutor, userId: number): Prom
     if (purgedVaultsCount === vaultsToPurgeCount) return;
 
     throw new AppError(`A user cannot have more than ${MAX_VAULTS_PER_USER} vaults`, 403);
+}
+
+/**
+ * Keep what describes the bytes of a vault or of a revision, sent in the headers of the content routes.
+ * @param content The vault or the revision, with the name of its vault.
+ * @returns Its name, its version, the SHA-256 and the size of its bytes.
+ */
+function describeContent(content: Pick<Vault, "name" | "version" | "content_sha256" | "size_bytes">): Omit<VaultContentStream, "chunks"> {
+    return {
+        name: content.name,
+        version: content.version,
+        content_sha256: content.content_sha256,
+        size_bytes: content.size_bytes,
+    };
+}
+
+/**
+ * Read the bytes of a vault chunk by chunk, each one when the previous one was sent: a download never holds
+ * more than a chunk in memory. Every chunk must have the expected length: bytes that changed or vanished
+ * during the download stop it, the client sees an incomplete answer and tries again.
+ * @param sizeBytes The size of the bytes, as the metadata of the vault gives it.
+ * @param readChunk The function reading the chunk starting at an offset.
+ * @returns The chunks, in order.
+ * @throws AppError 409 if the bytes changed or vanished during the download.
+ */
+async function* readContentChunks(sizeBytes: number, readChunk: ContentChunkReader): AsyncGenerator<Buffer> {
+    for (let offset = 0; offset < sizeBytes; offset += CONTENT_CHUNK_BYTES) {
+        const expectedLength = Math.min(CONTENT_CHUNK_BYTES, sizeBytes - offset);
+        const chunk = await readChunk(offset, expectedLength);
+        if (chunk === null || chunk.length !== expectedLength) {
+            throw new AppError("The vault changed during the download", 409);
+        }
+
+        yield chunk;
+    }
 }
 
 /**

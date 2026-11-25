@@ -196,12 +196,14 @@ describe('AppConfig limits tests', () => {
         delete process.env.USER_WRITE_LIMIT;
         delete process.env.USER_WRITE_LIMIT_WINDOW;
         delete process.env.MAX_CONCURRENT_CONTENT_REQUESTS;
+        delete process.env.MAX_CONCURRENT_UPLOADS;
 
         const appConfig = loadAppConfig();
 
         expect(appConfig.user_write_limit).toBe(60);
         expect(appConfig.user_write_limit_window).toBe(10 * 60 * 1000);
         expect(appConfig.max_concurrent_content_requests).toBe(4);
+        expect(appConfig.max_concurrent_uploads).toBe(2);
     });
 
 
@@ -209,12 +211,14 @@ describe('AppConfig limits tests', () => {
         process.env.USER_WRITE_LIMIT = '5';
         process.env.USER_WRITE_LIMIT_WINDOW = '1min';
         process.env.MAX_CONCURRENT_CONTENT_REQUESTS = '2';
+        process.env.MAX_CONCURRENT_UPLOADS = '1';
 
         const appConfig = loadAppConfig();
 
         expect(appConfig.user_write_limit).toBe(5);
         expect(appConfig.user_write_limit_window).toBe(60 * 1000);
         expect(appConfig.max_concurrent_content_requests).toBe(2);
+        expect(appConfig.max_concurrent_uploads).toBe(1);
     });
 });
 

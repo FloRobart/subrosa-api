@@ -1,4 +1,6 @@
 import { Request, Response } from 'express';
+import { PassThrough } from 'node:stream';
+import { AppError } from '../../../src/core/models/AppError.model';
 import * as VaultsController from '../../../src/modules/vaults/vaults.controller';
 import * as VaultsService from '../../../src/modules/vaults/vaults.service';
 
@@ -12,11 +14,16 @@ jest.mock('../../../src/modules/vaults/vaults.service', () => ({
     updateVaultContent: jest.fn(),
     restoreVault: jest.fn(),
     deleteVault: jest.fn(),
+    deleteVaults: jest.fn(),
 }));
+
+/* A download stopped halfway is logged: nothing needs to be printed */
+jest.mock('../../../src/core/utils/logger');
 
 const selectVaultContentMock = VaultsService.selectVaultContent as jest.Mock;
 const updateVaultContentMock = VaultsService.updateVaultContent as jest.Mock;
 const restoreVaultMock = VaultsService.restoreVault as jest.Mock;
+const deleteVaultsMock = VaultsService.deleteVaults as jest.Mock;
 
 /* User given by the authorization middleware, from the token */
 const AUTHENTICATED_USER = { id: 42 };
@@ -80,9 +87,9 @@ describe('Vaults controller tests', () => {
     });
 
 
-    it('Sends the bytes of a vault with the headers describing them, and its name as the file to save', async () => {
-        selectVaultContentMock.mockResolvedValue({ id: VAULT_ID, name: '密码.kdbx', version: 3, content_sha256: VAULT_CONTENT_SHA256, content: VAULT_CONTENT });
-        const response = buildResponse();
+    it('Streams the bytes of a vault with the headers describing them, and its name as the file to save', async () => {
+        selectVaultContentMock.mockResolvedValue(buildContentStream([VAULT_CONTENT.subarray(0, 20), VAULT_CONTENT.subarray(20)]));
+        const response = buildStreamResponse();
 
         await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }), response, jest.fn());
 
@@ -90,11 +97,69 @@ describe('Vaults controller tests', () => {
         expect(response.attachment).toHaveBeenCalledWith('密码.kdbx');
         expect(response.set).toHaveBeenCalledWith({
             'Content-Type': 'application/octet-stream',
+            'Content-Length': String(VAULT_CONTENT.length),
             'ETag': '"3"',
             'X-Vault-Version': '3',
             'X-Vault-Sha256': VAULT_CONTENT_SHA256,
         });
-        expect(response.send).toHaveBeenCalledWith(VAULT_CONTENT);
+        expect(Buffer.concat(response.sentChunks)).toEqual(VAULT_CONTENT);
+    });
+
+
+    it('Answers a HEAD request with the headers only, without reading the bytes', async () => {
+        let bytesRead = false;
+        const chunks = (async function* () { bytesRead = true; yield VAULT_CONTENT; })();
+        selectVaultContentMock.mockResolvedValue({ ...buildContentStream([]), chunks });
+        const response = buildStreamResponse();
+
+        await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }, 'HEAD'), response, jest.fn());
+
+        expect(response.set).toHaveBeenCalledWith(expect.objectContaining({ 'Content-Length': String(VAULT_CONTENT.length) }));
+        expect(bytesRead).toBe(false);
+        expect(response.sentChunks).toHaveLength(0);
+    });
+
+
+    it('Gives an error met before the bytes are sent to the error middleware', async () => {
+        const notFound = new AppError('No vault found', 404);
+        selectVaultContentMock.mockRejectedValue(notFound);
+        const next = jest.fn();
+
+        await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }), buildStreamResponse(), next);
+
+        expect(next).toHaveBeenCalledWith(notFound);
+    });
+
+
+    it('Closes the connection when the bytes change halfway, the answer having started already', async () => {
+        const chunks = (async function* () {
+            yield VAULT_CONTENT.subarray(0, 20);
+            throw new AppError('The vault changed during the download', 409);
+        })();
+        selectVaultContentMock.mockResolvedValue({ ...buildContentStream([]), chunks });
+        const response = buildStreamResponse();
+        const next = jest.fn();
+
+        await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }), response, next);
+
+        expect(next).not.toHaveBeenCalled();
+        expect(response.destroyed).toBe(true);
+    });
+
+
+    it('Deletes every vault of the authenticated user, and answers 204 when there was none', async () => {
+        const deletedVaults = [{ id: VAULT_ID }];
+        deleteVaultsMock.mockResolvedValueOnce(deletedVaults).mockResolvedValueOnce([]);
+        const firstResponse = buildResponse();
+        const secondResponse = buildResponse();
+
+        await VaultsController.deleteVaults(buildRequest({}), firstResponse, jest.fn());
+        await VaultsController.deleteVaults(buildRequest({}), secondResponse, jest.fn());
+
+        expect(VaultsService.deleteVaults).toHaveBeenCalledWith(AUTHENTICATED_USER.id);
+        expect(firstResponse.status).toHaveBeenCalledWith(200);
+        expect(firstResponse.json).toHaveBeenCalledWith(deletedVaults);
+        expect(secondResponse.status).toHaveBeenCalledWith(204);
     });
 
 
@@ -121,8 +186,8 @@ describe('Vaults controller tests', () => {
  * @param validatedData The data validated from the body, the parameters, the headers and the bytes
  * @returns The request
  */
-function buildRequest(validatedData: object): Request {
-    return { body: { user: AUTHENTICATED_USER, validatedData } } as unknown as Request;
+function buildRequest(validatedData: object, method: string = 'GET'): Request {
+    return { method, body: { user: AUTHENTICATED_USER, validatedData } } as unknown as Request;
 }
 
 /**
@@ -136,4 +201,37 @@ function buildResponse(): Response {
     response.set.mockReturnValue(response);
 
     return response as unknown as Response;
+}
+
+
+/**
+ * Builds the bytes of the vault VAULT_ID as the service gives them, read chunk by chunk.
+ * @param chunks The chunks of the bytes, in order
+ * @returns The bytes with what describes them
+ */
+function buildContentStream(chunks: Buffer[]) {
+    return {
+        name: '密码.kdbx',
+        version: 3,
+        content_sha256: VAULT_CONTENT_SHA256,
+        size_bytes: VAULT_CONTENT.length,
+        chunks: (async function* () { yield* chunks; })(),
+    };
+}
+
+/**
+ * Builds a response that is a real stream, like the Express one, keeping the bytes written to it.
+ * @returns The response, with the chunks sent
+ */
+function buildStreamResponse(): Response & { sentChunks: Buffer[] } {
+    const stream = new PassThrough();
+    const sentChunks: Buffer[] = [];
+    stream.on('data', (chunk: Buffer) => sentChunks.push(chunk));
+
+    const response = Object.assign(stream, { sentChunks, headersSent: false, status: jest.fn(), attachment: jest.fn(), set: jest.fn() });
+    response.status.mockReturnValue(response);
+    response.attachment.mockReturnValue(response);
+    response.set.mockReturnValue(response);
+
+    return response as unknown as Response & { sentChunks: Buffer[] };
 }

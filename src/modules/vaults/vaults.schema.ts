@@ -11,9 +11,29 @@ const DECIMAL_INTEGER_PATTERN = /^\d{1,10}$/;
 /* Positive integer that fits an INTEGER column of PostgreSQL */
 const PositiveIntegerSchema = z.int().min(1).max(POSTGRESQL_INTEGER_MAX);
 
-/* Name of the KeePass file, as the client saves it. No path separator nor control character: the name
-   is sent back in the Content-Disposition header, and must never name a folder */
-const VaultNameSchema = z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1F\x7F]+\.kdbx$/);
+/* Longest name of a vault, extension included: the size of the name column (VARCHAR(255)) */
+const VAULT_NAME_MAX_LENGTH = 255;
+
+/* Name of a vault: an allow list, so that no name can break a query, a header, a log or
+   the file system of a device. The base name holds letters and digits of any script, combining accents,
+   spaces and _ - . ( ) ' only. It starts with a letter, a digit or one of _ - ( ' (never a dot: a hidden
+   file, nor a space, nor a lone accent), and ends neither with a space nor a dot (Windows drops them).
+   The extension is .kdbx, in lower case. Every check is linear: no name can make the regex backtrack */
+const VAULT_NAME_PATTERN = /^[\p{L}\p{N}_\-(')][\p{L}\p{M}\p{N} ._\-(')]*(?<![ .])\.kdbx$/u;
+
+/* Names Windows keeps for its devices, whatever their case and extension: such a file cannot be created */
+const WINDOWS_RESERVED_NAME_PATTERN = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *\./i;
+
+/* Name of a vault, checked against the allow list. Normalized to NFC first: an accent sent
+   as a letter followed by a combining accent gives the same name as the accented letter, for the unique
+   index of the names of a user */
+const VaultNameSchema = z.string()
+    .trim()
+    .normalize("NFC")
+    .min(1)
+    .max(VAULT_NAME_MAX_LENGTH)
+    .regex(VAULT_NAME_PATTERN)
+    .refine((name) => !WINDOWS_RESERVED_NAME_PATTERN.test(name), { message: "Reserved file name" });
 
 /* SHA-256 of the bytes of a vault, in lower case hexadecimal, as the server computes it */
 const ContentSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -75,11 +95,6 @@ export const VaultsSchema = z.object({
     updated_at: z.date().readonly(),
 });
 
-/* Vault with its bytes, as the content routes read it */
-export const VaultsContentSchema = VaultsSchema.extend({
-    content: VaultContentBytesSchema,
-});
-
 /* Digest of the bytes of a vault, computed by the server before they are stored */
 export const VaultsContentDigestSchema = VaultsSchema.pick({
     size_bytes: true,
@@ -97,10 +112,9 @@ export const VaultsRevisionsSchema = z.object({
     created_at: z.date().readonly(),
 });
 
-/* Revision with its bytes and the name of its vault, as the content route reads it */
-export const VaultsRevisionsContentSchema = VaultsRevisionsSchema.extend({
+/* Revision with the name of its vault, which the content route sends as the name of the file */
+export const VaultsRevisionsWithNameSchema = VaultsRevisionsSchema.extend({
     name: VaultNameSchema,
-    content: VaultContentBytesSchema,
 });
 
 

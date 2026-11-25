@@ -1,6 +1,6 @@
 import { AppError } from "../../core/models/AppError.model";
 import { Database, QueryExecutor, UniqueViolationError } from "../../core/models/Database.model";
-import { Vault, VaultContent, VaultContentUpdateRow, VaultInsertRow, VaultRevision, VaultRevisionContent, VaultUpdate } from "./vaults.types";
+import { Vault, VaultContentUpdateRow, VaultInsertRow, VaultRevision, VaultRevisionWithName, VaultUpdate } from "./vaults.types";
 
 
 
@@ -61,21 +61,25 @@ export async function selectVault(userId: number, vaultId: string): Promise<Vaul
 }
 
 /**
- * Get a vault of a user with its bytes. A deleted vault is not found.
+ * Get a chunk of the bytes of a vault of a user, as long as the vault is still at the given version.
+ * The bytes are read by chunks: node-postgres reads a BYTEA as hexadecimal text, twice its size, so a
+ * whole vault would weigh several times its size in the memory of the API. The version makes every chunk
+ * come from the same bytes: a vault updated during a download is not found any more.
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault.
- * @returns The VaultContent object.
- * @throws AppError 404 if the user has no vault with this ID, or if there is an issue retrieving the vault.
+ * @param version The version of the vault whose bytes are read.
+ * @param offset The position of the first byte of the chunk, from 0.
+ * @param length The number of bytes of the chunk.
+ * @returns The bytes of the chunk, or null if the vault is not found at this version.
+ * @throws AppError if there is an issue retrieving the bytes.
  */
-export async function selectVaultContent(userId: number, vaultId: string): Promise<VaultContent> {
+export async function selectVaultContentChunk(userId: number, vaultId: string, version: number, offset: number, length: number): Promise<Buffer | null> {
     try {
-        const query = `SELECT ${VAULT_METADATA_COLUMNS}, content FROM vaults WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL;`;
-        const values = [vaultId, userId];
+        const query = "SELECT substring(content FROM $4 FOR $5) AS chunk FROM vaults WHERE id = $1 AND user_id = $2 AND version = $3 AND deleted_at IS NULL;";
+        const values = [vaultId, userId, version, toPostgresPosition(offset), length];
 
-        const rows = await Database.execute<VaultContent>({ text: query, values });
-        if (rows.length === 0) { throw new AppError("No vault found", 404); }
-
-        return rows[0];
+        const rows = await Database.execute<{ chunk: Buffer }>({ text: query, values });
+        return rows[0]?.chunk ?? null;
     } catch (error) {
         throw (error instanceof AppError) ? error : new AppError("Failed to retrieve vault content", 500);
     }
@@ -165,22 +169,45 @@ export async function selectVaultRevisions(userId: number, vaultId: string): Pro
 }
 
 /**
- * Get a revision of a vault of a user with its bytes, and the name of the vault. A revision of a deleted vault is not found.
+ * Get a revision of a vault of a user, without its bytes, and the name of the vault. A revision of a deleted vault is not found.
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault.
  * @param revisionId The ID of the revision.
- * @returns The VaultRevisionContent object.
+ * @returns The VaultRevisionWithName object.
  * @throws AppError 404 if the user has no such revision, or if there is an issue retrieving the revision.
  */
-export async function selectVaultRevisionContent(userId: number, vaultId: string, revisionId: number): Promise<VaultRevisionContent> {
+export async function selectVaultRevision(userId: number, vaultId: string, revisionId: number): Promise<VaultRevisionWithName> {
     try {
-        const query = `SELECT ${REVISION_METADATA_COLUMNS}, vault_revisions.content, vaults.name FROM vault_revisions JOIN vaults ON vaults.id = vault_revisions.vault_id WHERE vault_revisions.id = $1 AND vaults.id = $2 AND vaults.user_id = $3 AND vaults.deleted_at IS NULL;`;
+        const query = `SELECT ${REVISION_METADATA_COLUMNS}, vaults.name FROM vault_revisions JOIN vaults ON vaults.id = vault_revisions.vault_id WHERE vault_revisions.id = $1 AND vaults.id = $2 AND vaults.user_id = $3 AND vaults.deleted_at IS NULL;`;
         const values = [revisionId, vaultId, userId];
 
-        const rows = await Database.execute<VaultRevisionContent>({ text: query, values });
+        const rows = await Database.execute<VaultRevisionWithName>({ text: query, values });
         if (rows.length === 0) { throw new AppError("No revision found", 404); }
 
         return rows[0];
+    } catch (error) {
+        throw (error instanceof AppError) ? error : new AppError("Failed to retrieve vault revision", 500);
+    }
+}
+
+/**
+ * Get a chunk of the bytes of a revision of a vault of a user (see selectVaultContentChunk). A revision never
+ * changes: it is only deleted, with its vault or once it is too old.
+ * @param userId The ID of the user.
+ * @param vaultId The ID of the vault.
+ * @param revisionId The ID of the revision.
+ * @param offset The position of the first byte of the chunk, from 0.
+ * @param length The number of bytes of the chunk.
+ * @returns The bytes of the chunk, or null if the revision is not found any more.
+ * @throws AppError if there is an issue retrieving the bytes.
+ */
+export async function selectVaultRevisionContentChunk(userId: number, vaultId: string, revisionId: number, offset: number, length: number): Promise<Buffer | null> {
+    try {
+        const query = "SELECT substring(vault_revisions.content FROM $4 FOR $5) AS chunk FROM vault_revisions JOIN vaults ON vaults.id = vault_revisions.vault_id WHERE vault_revisions.id = $1 AND vaults.id = $2 AND vaults.user_id = $3 AND vaults.deleted_at IS NULL;";
+        const values = [revisionId, vaultId, userId, toPostgresPosition(offset), length];
+
+        const rows = await Database.execute<{ chunk: Buffer }>({ text: query, values });
+        return rows[0]?.chunk ?? null;
     } catch (error) {
         throw (error instanceof AppError) ? error : new AppError("Failed to retrieve vault revision content", 500);
     }
@@ -329,6 +356,25 @@ export async function deleteVault(userId: number, vaultId: string): Promise<Vaul
 }
 
 /**
+ * Delete for good every vault of a user, the deleted ones included, when the user deletes the account.
+ * Their revisions are deleted by the database (ON DELETE CASCADE).
+ * @param execute The executor of the transaction, which locked the vaults of the user (see lockVaultsOfUser).
+ * @param userId The ID of the user.
+ * @returns The vaults deleted, without their bytes.
+ * @throws AppError if there is an issue deleting the vaults.
+ */
+export async function deleteVaults(execute: QueryExecutor, userId: number): Promise<Vault[]> {
+    try {
+        const query = `DELETE FROM vaults WHERE user_id = $1 RETURNING ${VAULT_METADATA_COLUMNS};`;
+        const values = [userId];
+
+        return await execute<Vault>({ text: query, values });
+    } catch (error) {
+        throw (error instanceof AppError) ? error : new AppError("Failed to delete the vaults of the user", 500);
+    }
+}
+
+/**
  * Delete for good the vaults of a user whose retention delay is over. Their revisions are deleted by
  * the database (ON DELETE CASCADE).
  * @param execute The executor of the transaction, or the executor of the pool outside a transaction.
@@ -404,4 +450,19 @@ export async function deleteVaultRevisionsBeyond(execute: QueryExecutor, vaultId
     } catch (error) {
         throw (error instanceof AppError) ? error : new AppError("Failed to delete vault revisions", 500);
     }
+}
+
+
+
+/*===========*/
+/* UTILITIES */
+/*===========*/
+/**
+ * Converts the position of a byte, counted from 0, into the position substring() of PostgreSQL expects,
+ * counted from 1.
+ * @param offset The position of the byte, from 0.
+ * @returns The position of the byte, from 1.
+ */
+function toPostgresPosition(offset: number): number {
+    return offset + 1;
 }

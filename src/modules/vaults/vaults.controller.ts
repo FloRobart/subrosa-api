@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import * as logger from '../../core/utils/logger';
 import * as VaultsService from './vaults.service';
-import { VaultContent, VaultContentUpdate, VaultInsert, VaultRevisionContent, VaultUpdate } from './vaults.types';
+import { VaultContentStream, VaultContentUpdate, VaultInsert, VaultUpdate } from './vaults.types';
 
 
 
@@ -56,9 +59,9 @@ export const selectVaultContent = async (req: Request, res: Response, next: Next
         const vaultId: string = req.body.validatedData.params.id;
 
         const vaultContent = await VaultsService.selectVaultContent(userId, vaultId);
-        sendVaultContent(res, vaultContent);
+        await sendVaultContent(req, res, vaultContent);
     } catch (error) {
-        next(error);
+        handleContentError(res, next, error);
     }
 };
 
@@ -96,9 +99,9 @@ export const selectVaultRevisionContent = async (req: Request, res: Response, ne
         const revisionId: number = req.body.validatedData.params.revisionId;
 
         const revisionContent = await VaultsService.selectVaultRevisionContent(userId, vaultId, revisionId);
-        sendVaultContent(res, revisionContent);
+        await sendVaultContent(req, res, revisionContent);
     } catch (error) {
-        next(error);
+        handleContentError(res, next, error);
     }
 };
 
@@ -220,6 +223,23 @@ export const deleteVault = async (req: Request, res: Response, next: NextFunctio
     }
 };
 
+/**
+ * Delete for good every vault of a user, with their revisions: the user deletes the account.
+ * @param req.body.user The user object containing the user ID.
+ * @param res The response object.
+ * @param next The next middleware function.
+ */
+export const deleteVaults = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const userId: number = req.body.user.id;
+
+        const vaults = await VaultsService.deleteVaults(userId);
+        res.status(vaults.length ? 200 : 204).json(vaults);
+    } catch (error) {
+        next(error);
+    }
+};
+
 
 
 /*===========*/
@@ -230,14 +250,43 @@ export const deleteVault = async (req: Request, res: Response, next: NextFunctio
  * The version is also sent as the entity tag, which the client gives back in If-Match when it updates the vault.
  * The name goes in the Content-Disposition header as Express writes it (RFC 6266): a name with accents or
  * another script is percent-encoded in a filename* parameter, next to an ASCII fallback (RFC 5987).
+ * The bytes are streamed: each chunk is read once the client took the previous one, so that a download only
+ * holds one chunk in memory. Content-Length lets the client detect a download stopped halfway.
+ * @param req The request object: a HEAD request only gets the headers.
  * @param res The response object.
- * @param content The vault or the revision, with its bytes.
+ * @param content The vault or the revision, with its bytes to read.
  */
-function sendVaultContent(res: Response, content: VaultContent | VaultRevisionContent): void {
+async function sendVaultContent(req: Request, res: Response, content: VaultContentStream): Promise<void> {
     res.status(200).attachment(content.name).set({
         "Content-Type": "application/octet-stream",
+        "Content-Length": String(content.size_bytes),
         "ETag": `"${content.version}"`,
         "X-Vault-Version": String(content.version),
         "X-Vault-Sha256": content.content_sha256,
-    }).send(content.content);
+    });
+
+    if (req.method === "HEAD") {
+        res.end();
+        return;
+    }
+
+    /* Bytes, not objects: the stream reads a new chunk only once the previous one was taken by the client */
+    await pipeline(Readable.from(content.chunks, { objectMode: false }), res);
+}
+
+/**
+ * Handle an error of a content route. Before the bytes are sent, the error middleware answers it as usual.
+ * Once they are sent, the answer cannot change any more: the stream already closed the connection, and the
+ * client sees an incomplete download (vault changed meanwhile, client gone...).
+ * @param res The response object.
+ * @param next The next middleware function.
+ * @param error The error thrown while reading or sending the bytes.
+ */
+function handleContentError(res: Response, next: NextFunction, error: unknown): void {
+    if (!res.headersSent && !res.destroyed) {
+        next(error);
+        return;
+    }
+
+    logger.warning("Vault download stopped halfway:", error instanceof Error ? error.message : error);
 }

@@ -42,6 +42,7 @@ Une fuite de la base de données ne donnerait donc accès qu'à des enveloppes c
 - [x] Mise à jour d'un coffre, avec détection des modifications faites depuis un autre appareil
 - [x] Conservation des 10 dernières versions de chaque coffre, et téléchargement d'une version précédente
 - [x] Renommage et suppression d'un coffre, avec un délai de 30 jours pour le restaurer
+- [x] Suppression définitive de tous les coffres d'un utilisateur, lorsqu'il supprime son compte
 - [x] Authentification par FlorAccess
 - [x] Documentation Swagger en développement (`/api-docs`)
 
@@ -68,15 +69,28 @@ Les métadonnées d'un coffre sont renvoyées en JSON. Ses octets ne le sont jam
 | Méthode | Route | Description |
 | --- | --- | --- |
 | `GET` | `/vaults` | Liste des coffres de l'utilisateur (`204` s'il n'en a aucun). |
-| `POST` | `/vaults` | Crée un coffre. Le corps est l'enveloppe chiffrée du coffre, le nom vient de l'en-tête `X-Vault-Name` (de 1 à 255 caractères, terminé par `.kdbx`, sans `/` ni `\`, envoyé en UTF-8 s'il contient des accents ou un autre alphabet). Répond `201` avec les métadonnées (version 1), `409` si un coffre porte déjà ce nom, `403` au-delà de 20 coffres non supprimés, `413` au-delà de 32 Mio, `415` si le corps est compressé, `429` ou `503` au-delà des [limites](#limites). |
+| `POST` | `/vaults` | Crée un coffre. Le corps est l'enveloppe chiffrée du coffre, le nom vient de l'en-tête `X-Vault-Name` (voir les [règles du nom](#nom-dun-coffre), envoyé en UTF-8 s'il contient des accents ou un autre alphabet). Répond `201` avec les métadonnées (version 1), `409` si un coffre porte déjà ce nom, `403` au-delà de 20 coffres non supprimés, `413` au-delà de 32 Mio, `415` si le corps est compressé, `429` ou `503` au-delà des [limites](#limites). |
 | `GET` | `/vaults/:id` | Métadonnées d'un coffre. |
 | `GET` | `/vaults/:id/content` | Octets d'un coffre, avec les en-têtes `ETag: "<version>"`, `X-Vault-Version`, `X-Vault-Sha256` et `Content-Disposition: attachment; filename="<nom ASCII>"; filename*=UTF-8''<nom encodé>` (RFC 6266 : un nom avec des accents ou un autre alphabet est encodé en pour-cent dans `filename*`, à côté d'un nom de repli ASCII). Répond `503` au-delà des [limites](#limites). |
 | `PUT` | `/vaults/:id/content` | Remplace les octets d'un coffre. Exige l'en-tête `If-Match` (voir le [protocole de synchronisation](#protocole-de-synchronisation)). Répond `200` avec les nouvelles métadonnées, `409` avec les métadonnées actuelles en cas de conflit, `428` sans `If-Match`, `413` au-delà de 32 Mio, `415` si le corps est compressé, `429` ou `503` au-delà des [limites](#limites). |
 | `PATCH` | `/vaults/:id` | Renomme un coffre : `{ "name": "..." }` (mêmes règles que `X-Vault-Name`). Répond `409` si un coffre porte déjà ce nom. |
 | `DELETE` | `/vaults/:id` | Supprime un coffre. Il disparaît des listes et répond `404`, mais il est conservé avec ses révisions pendant le [délai de rétention](#limites) (30 jours par défaut), durant lequel il peut être restauré. Répond les métadonnées du coffre supprimé, avec la date de suppression dans `deleted_at`. |
+| `DELETE` | `/vaults` | Supprime **définitivement** tous les coffres de l'utilisateur, y compris ceux en délai de rétention, avec leurs révisions : c'est la suppression du compte, lancée par l'application avant celle du compte FlorAccess. Rien n'est conservé ni restaurable. Répond `200` avec les métadonnées des coffres supprimés, `204` si l'utilisateur n'en avait aucun. |
 | `POST` | `/vaults/:id/restore` | Restaure un coffre supprimé, avec ses révisions, tant que le délai de rétention n'est pas écoulé. Répond `200` avec les métadonnées du coffre, `404` si le coffre n'est pas supprimé ou si le délai est écoulé, `409` si un autre coffre a reçu son nom entre-temps. |
 | `GET` | `/vaults/:id/revisions` | Révisions d'un coffre, de la plus récente à la plus ancienne (`204` s'il n'en a aucune) : `{ "id", "vault_id", "version", "size_bytes", "content_sha256", "created_at" }`. |
 | `GET` | `/vaults/:id/revisions/:revisionId/content` | Octets d'une révision, avec les mêmes en-têtes que ceux d'un coffre (`X-Vault-Version` est la version de la révision). Répond `503` au-delà des [limites](#limites). |
+
+### Nom d'un coffre
+
+Le nom d'un coffre est lisible : c'est le nom du fichier KeePass, affiché dans la liste des coffres de l'utilisateur. Il est contrôlé par une liste blanche, pour qu'aucun nom ne puisse injecter quoi que ce soit (requête SQL, en-tête HTTP, log, page) ni faire échouer le serveur ou le système de fichiers d'un appareil. Un nom qui ne respecte pas ces règles répond `400` :
+
+- de 1 à 255 caractères, terminé par `.kdbx` en minuscules ;
+- le nom sans l'extension ne contient que des lettres et des chiffres de n'importe quel alphabet, des accents, des espaces et `_ - . ( ) '` : aucun caractère de contrôle, invisible (espace sans largeur, inversion du sens du texte...) ni emoji ;
+- il ne commence ni par un point (fichier caché), ni par un espace, ni par un accent seul, et ne finit ni par un point ni par un espace ;
+- il n'est pas un nom réservé par Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0` à `COM9`, `LPT0` à `LPT9`), quelle que soit sa casse ;
+- il est normalisé en NFC : un accent écrit en deux caractères donne le même nom que la lettre accentuée.
+
+L'application nettoie le nom du fichier avec les mêmes règles avant de l'envoyer.
 
 Les erreurs sont renvoyées en JSON, sous la forme d'un message : `"No vault found"`. La documentation complète est servie par Swagger sur `/api-docs` en développement.
 
@@ -104,7 +118,8 @@ L'API refuse les requêtes qui dépasseraient ce que le serveur peut traiter. Ch
 
 - **Requêtes par adresse IP** : `REQUEST_LIMIT_PER_SECOND` requêtes par seconde en moyenne, comptées sur une fenêtre de `REQUEST_LIMIT_TIME` (10 par seconde sur 30 minutes par défaut). Au-delà, toutes les routes répondent `429` avec `{ "error": "Too many requests, please try again later." }`.
 - **Envois par utilisateur** : `USER_WRITE_LIMIT` envois de coffre (`POST /vaults` et `PUT /vaults/:id/content`) par fenêtre de `USER_WRITE_LIMIT_WINDOW` (60 par 10 minutes par défaut), quelles que soient les adresses IP utilisées. Au-delà, ces deux routes répondent `429` avec `{ "error": "Too many writes, please try again later." }`. Les en-têtes `RateLimit-*` et `Retry-After` de la réponse indiquent où en est le compteur et quand réessayer.
-- **Requêtes simultanées sur les octets** : `MAX_CONCURRENT_CONTENT_REQUESTS` requêtes traitées en même temps par les routes `content` (4 par défaut), pour chaque instance de l'API. Chacune tient un coffre en mémoire : au-delà, ces routes répondent `503` avec `{ "error": "Too many requests in progress, please try again later." }` et l'en-tête `Retry-After: 1`, avant de lire le corps. L'appareil réessaie plus tard.
+- **Requêtes simultanées sur les octets** : `MAX_CONCURRENT_CONTENT_REQUESTS` requêtes traitées en même temps par les routes `content` (4 par défaut), pour chaque instance de l'API. Au-delà, ces routes répondent `503` avec `{ "error": "Too many requests in progress, please try again later." }` et l'en-tête `Retry-After: 1`, avant de lire le corps. L'appareil réessaie plus tard. Un téléchargement ne tient jamais un coffre entier en mémoire : les octets sont lus dans la base par morceaux de 1 Mio, chacun envoyé avant de lire le suivant, tous à la version donnée par les métadonnées. Si le coffre change pendant le téléchargement, la connexion est coupée avant la fin (l'en-tête `Content-Length` permet au client de le voir) et l'appareil réessaie.
+- **Envois simultanés** : `MAX_CONCURRENT_UPLOADS` envois (`POST /vaults` et `PUT /vaults/:id/content`) traités en même temps (2 par défaut), pour chaque instance de l'API, en plus de la limite précédente. Un envoi tient son coffre deux ou trois fois en mémoire (le corps, puis la requête qui l'écrit dans la base), soit environ 110 Mio pour un coffre de 32 Mio : la limite mémoire du conteneur (`docker-compose.yml`, 512 Mio) est calculée pour ces deux envois, les téléchargements et Node. Au-delà, ces routes répondent `503`, comme pour la limite précédente.
 - **Requêtes simultanées d'un utilisateur** : `MAX_CONCURRENT_CONTENT_REQUESTS_PER_USER` requêtes d'un même utilisateur traitées en même temps par ces routes (2 par défaut). Sans cette limite, un seul utilisateur pourrait occuper toutes les places avec des envois lents. Au-delà, ces routes répondent `429` avec `{ "error": "Too many requests of this user in progress, please try again later." }` et l'en-tête `Retry-After: 1`. Ce contrôle passe avant le précédent : un utilisateur à sa limite ne prend jamais la place d'un autre.
 - **Taille d'un coffre** : 32 Mio au plus. Au-delà, `POST /vaults` et `PUT /vaults/:id/content` répondent `413`.
 - **Coffres par utilisateur** : 20 au plus, car chaque coffre peut peser 32 Mio et garde 10 révisions. Un coffre supprimé compte jusqu'à sa purge : il garde ses octets et ses révisions pendant le délai de rétention. Un utilisateur qui crée un coffre alors qu'il en a déjà 20 n'est pas bloqué pour autant : l'API purge d'abord ses coffres supprimés, en commençant par le plus ancien supprimé, sans attendre la fin de leur délai de rétention. `POST /vaults` ne répond `403` que lorsque les 20 coffres sont tous non supprimés. Le décompte, la purge et la création se font dans une même transaction, sur les coffres de l'utilisateur verrouillés : deux créations simultanées ne peuvent pas dépasser la limite.

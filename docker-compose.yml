@@ -41,8 +41,9 @@ services:
     ipc: none
 
     # Resource limits, to contain a denial of service or a memory leak.
-    # A vault is read in memory before it is stored: the limit leaves room for the MAX_CONCURRENT_CONTENT_REQUESTS
-    # requests of 32 MiB handled at once (4 by default, see .env.example).
+    # A download only holds a chunk of 1 MiB at a time, while an upload holds its vault (up to 32 MiB) two or three
+    # times: about 110 MiB each. The limit leaves room for the MAX_CONCURRENT_UPLOADS uploads handled at once
+    # (2 by default, see .env.example), the downloads and Node itself. Raise both together.
     pids_limit: 100
     mem_limit: 512m
     memswap_limit: 512m

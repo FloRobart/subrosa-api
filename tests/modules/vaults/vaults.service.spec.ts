@@ -3,7 +3,7 @@ import AppConfig from '../../../src/config/AppConfig';
 import { AppError } from '../../../src/core/models/AppError.model';
 import { Database, poolExecutor, QueryExecutor } from '../../../src/core/models/Database.model';
 import * as VaultsRepository from '../../../src/modules/vaults/vaults.repository';
-import { deleteVault, insertVault, purgeExpiredVaultsOfAllUsers, restoreVault, selectVaults, updateVaultContent } from '../../../src/modules/vaults/vaults.service';
+import { deleteVault, deleteVaults, insertVault, purgeExpiredVaultsOfAllUsers, restoreVault, selectVaultContent, selectVaultRevisionContent, selectVaults, updateVaultContent } from '../../../src/modules/vaults/vaults.service';
 import { Vault, VaultContentUpdate, VaultInsert } from '../../../src/modules/vaults/vaults.types';
 
 
@@ -11,6 +11,11 @@ import { Vault, VaultContentUpdate, VaultInsert } from '../../../src/modules/vau
 /* Only the rules of the service are tested: the database is replaced by mocks */
 jest.mock('../../../src/modules/vaults/vaults.repository', () => ({
     selectVaults: jest.fn(),
+    selectVault: jest.fn(),
+    selectVaultContentChunk: jest.fn(),
+    selectVaultRevision: jest.fn(),
+    selectVaultRevisionContentChunk: jest.fn(),
+    deleteVaults: jest.fn(),
     lockVaultsOfUser: jest.fn(),
     purgeExpiredVaults: jest.fn(),
     purgeExpiredVaultsOfAllUsers: jest.fn(),
@@ -26,6 +31,11 @@ jest.mock('../../../src/modules/vaults/vaults.repository', () => ({
 }));
 
 const selectVaultsMock = VaultsRepository.selectVaults as jest.Mock;
+const selectVaultMock = VaultsRepository.selectVault as jest.Mock;
+const selectVaultContentChunkMock = VaultsRepository.selectVaultContentChunk as jest.Mock;
+const selectVaultRevisionMock = VaultsRepository.selectVaultRevision as jest.Mock;
+const selectVaultRevisionContentChunkMock = VaultsRepository.selectVaultRevisionContentChunk as jest.Mock;
+const deleteVaultsMock = VaultsRepository.deleteVaults as jest.Mock;
 const lockVaultsOfUserMock = VaultsRepository.lockVaultsOfUser as jest.Mock;
 const purgeExpiredVaultsMock = VaultsRepository.purgeExpiredVaults as jest.Mock;
 const purgeExpiredVaultsOfAllUsersMock = VaultsRepository.purgeExpiredVaultsOfAllUsers as jest.Mock;
@@ -267,6 +277,112 @@ describe('Deletion tests', () => {
 
 
 
+/**
+ * selectVaultContent and selectVaultRevisionContent tests: the bytes are read chunk by chunk, all of them at the
+ * version given by the metadata, and a vault changed halfway stops the download.
+ */
+describe('Content download tests', () => {
+    /* Size of a chunk read by the service, and a vault of two chunks and a half */
+    const CHUNK_BYTES = 1024 * 1024;
+    const LARGE_CONTENT = Buffer.alloc(2.5 * CHUNK_BYTES, 0x5A);
+
+
+    afterEach(() => {
+        jest.resetAllMocks();
+    });
+
+
+    it('Reads the bytes of a vault chunk by chunk, each one at the version of its metadata', async () => {
+        selectVaultMock.mockResolvedValue(buildVault({ version: 4, size_bytes: LARGE_CONTENT.length }));
+        selectVaultContentChunkMock.mockImplementation(async (_userId, _vaultId, _version, offset, length) => LARGE_CONTENT.subarray(offset, offset + length));
+
+        const content = await selectVaultContent(USER_ID, VAULT_ID);
+        const chunks = await collect(content.chunks);
+
+        expect(content).toMatchObject({ name: VAULT_NAME, version: 4, size_bytes: LARGE_CONTENT.length });
+        expect(Buffer.concat(chunks)).toEqual(LARGE_CONTENT);
+        expect(selectVaultContentChunkMock.mock.calls).toEqual([
+            [USER_ID, VAULT_ID, 4, 0, CHUNK_BYTES],
+            [USER_ID, VAULT_ID, 4, CHUNK_BYTES, CHUNK_BYTES],
+            [USER_ID, VAULT_ID, 4, 2 * CHUNK_BYTES, CHUNK_BYTES / 2],
+        ]);
+    });
+
+
+    it('Reads nothing before the bytes are sent', async () => {
+        selectVaultMock.mockResolvedValue(buildVault());
+
+        await selectVaultContent(USER_ID, VAULT_ID);
+
+        expect(selectVaultContentChunkMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Stops the download when the vault changed or vanished halfway', async () => {
+        selectVaultMock.mockResolvedValue(buildVault({ size_bytes: LARGE_CONTENT.length }));
+        selectVaultContentChunkMock.mockResolvedValueOnce(LARGE_CONTENT.subarray(0, CHUNK_BYTES)).mockResolvedValueOnce(null);
+
+        const content = await selectVaultContent(USER_ID, VAULT_ID);
+
+        await expect(collect(content.chunks)).rejects.toMatchObject({ httpStatus: 409 });
+    });
+
+
+    it('Stops the download when a chunk is shorter than expected', async () => {
+        selectVaultMock.mockResolvedValue(buildVault({ size_bytes: LARGE_CONTENT.length }));
+        selectVaultContentChunkMock.mockResolvedValue(Buffer.alloc(10));
+
+        const content = await selectVaultContent(USER_ID, VAULT_ID);
+
+        await expect(collect(content.chunks)).rejects.toMatchObject({ httpStatus: 409 });
+    });
+
+
+    it('Reads the bytes of a revision chunk by chunk, under the name of its vault', async () => {
+        const revision = { id: 7, vault_id: VAULT_ID, version: 2, size_bytes: STORED_CONTENT.length, content_sha256: sha256Of(STORED_CONTENT), created_at: new Date(), name: VAULT_NAME };
+        selectVaultRevisionMock.mockResolvedValue(revision);
+        selectVaultRevisionContentChunkMock.mockResolvedValue(STORED_CONTENT);
+
+        const content = await selectVaultRevisionContent(USER_ID, VAULT_ID, 7);
+        const chunks = await collect(content.chunks);
+
+        expect(content).toMatchObject({ name: VAULT_NAME, version: 2 });
+        expect(Buffer.concat(chunks)).toEqual(STORED_CONTENT);
+        expect(selectVaultRevisionContentChunkMock).toHaveBeenCalledWith(USER_ID, VAULT_ID, 7, 0, STORED_CONTENT.length);
+    });
+});
+
+
+
+/**
+ * deleteVaults tests: every vault of the user is deleted for good, in a transaction holding the lock of its vaults.
+ */
+describe('deleteVaults tests', () => {
+    beforeEach(() => {
+        jest.spyOn(Database, 'transaction').mockImplementation((queries) => queries(transactionExecute));
+    });
+
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        jest.resetAllMocks();
+    });
+
+
+    it('Locks the vaults of the user, then deletes all of them for good, in one transaction', async () => {
+        deleteVaultsMock.mockResolvedValue([buildVault()]);
+
+        const deletedVaults = await deleteVaults(USER_ID);
+
+        expect(lockVaultsOfUserMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
+        expect(deleteVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
+        expect(getCallOrder(lockVaultsOfUserMock)).toBeLessThan(getCallOrder(deleteVaultsMock));
+        expect(deletedVaults).toEqual([buildVault()]);
+    });
+});
+
+
+
 /*=========*/
 /* HELPERS */
 /*=========*/
@@ -336,4 +452,19 @@ function sha256Of(content: Buffer): string {
  */
 function getCallOrder(mock: jest.Mock): number {
     return mock.mock.invocationCallOrder[0];
+}
+
+
+/**
+ * Reads every chunk of a download.
+ * @param chunks The chunks, read one after the other
+ * @returns The chunks
+ */
+async function collect(chunks: AsyncIterable<Buffer>): Promise<Buffer[]> {
+    const collected: Buffer[] = [];
+    for await (const chunk of chunks) {
+        collected.push(chunk);
+    }
+
+    return collected;
 }

@@ -72,6 +72,100 @@ describe('Vaults schemas tests', () => {
             expect(() => VaultsInsertHeadersSchema.parse({ host: 'localhost' })).toThrow(ZodError);
             expect(() => VaultsUpdateBodySchema.parse({})).toThrow(ZodError);
         });
+
+
+        it('Accepts the letters and digits of any script, spaces and the allowed punctuation', () => {
+            const allowedNames = [
+                "Coffre d'Alice (2).kdbx",
+                'mes-mots_de.passe.kdbx',
+                '_perso.kdbx',
+                '(pro).kdbx',
+                'a.kdbx',
+                '2026.kdbx',
+                'Ключи.kdbx',
+                'console.kdbx',
+                'CON_perso.kdbx',
+            ];
+
+            for (const name of allowedNames) {
+                expect(VaultsUpdateBodySchema.parse({ name }).name).toBe(name);
+            }
+        });
+
+
+        it('Normalizes the name to NFC, so that an accent gives the same name however it is written', () => {
+            const decomposedName = 'Cle\u0301s.kdbx';
+
+            expect(VaultsUpdateBodySchema.parse({ name: decomposedName }).name).toBe('Cl\u00E9s.kdbx');
+        });
+
+
+        it('Refuses the characters that could inject something into a query, a header, a log or a page', () => {
+            const injectionNames = [
+                "'; DROP TABLE vaults; --.kdbx",
+                '<script>alert(1)</script>.kdbx',
+                'vault"name.kdbx',
+                'vault;name.kdbx',
+                'vault%00.kdbx',
+                'vault\u0000.kdbx',
+                'vault\r\nSet-Cookie: a=b.kdbx',
+                '${process.exit()}.kdbx',
+                'vault`whoami`.kdbx',
+                'vault|name.kdbx',
+                'vault*.kdbx',
+                'vault:name.kdbx',
+            ];
+
+            for (const name of injectionNames) {
+                expect(() => VaultsUpdateBodySchema.parse({ name })).toThrow(ZodError);
+            }
+        });
+
+
+        it('Refuses the invisible and misleading Unicode characters', () => {
+            const misleadingNames = [
+                '\u202Exbdk.exe.kdbx',  /* Right-to-left override */
+                'vault\u200B.kdbx',     /* Zero width space */
+                'vault\u00A0name.kdbx', /* No-break space */
+                'vault\u0085.kdbx',     /* C1 control character */
+                'vault\uFFFD.kdbx',     /* Replacement character */
+                'vault\uD800.kdbx',     /* Lone surrogate */
+                '\u0301vault.kdbx',     /* Combining accent without a letter */
+                '🔑.kdbx',              /* Emoji */
+            ];
+
+            for (const name of misleadingNames) {
+                expect(() => VaultsUpdateBodySchema.parse({ name })).toThrow(ZodError);
+            }
+        });
+
+
+        it('Refuses a name that a file system would hide, change or refuse', () => {
+            const unsafeFileNames = [
+                '.hidden.kdbx',
+                'vault .kdbx',
+                'vault..kdbx',
+                'vault.KDBX',
+                'CON.kdbx',
+                'nul.kdbx',
+                'Com1.kdbx',
+                'LPT9.backup.kdbx',
+                'aux .kdbx',
+            ];
+
+            for (const name of unsafeFileNames) {
+                expect(() => VaultsUpdateBodySchema.parse({ name })).toThrow(ZodError);
+            }
+        });
+
+
+        it('Refuses a very long header quickly, without making the pattern backtrack', () => {
+            const hugeName = 'a'.repeat(100_000) + '.kdb';
+
+            const startedAt = Date.now();
+            expect(() => VaultsInsertHeadersSchema.parse({ 'x-vault-name': hugeName })).toThrow(ZodError);
+            expect(Date.now() - startedAt).toBeLessThan(500);
+        });
     });
 
 
