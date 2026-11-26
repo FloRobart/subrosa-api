@@ -2,28 +2,25 @@ import { createHash } from 'node:crypto';
 import { ZodError } from 'zod';
 import AppConfig from '../../config/AppConfig';
 import { AppError } from '../../core/models/AppError.model';
-import { Database, poolExecutor, QueryExecutor } from '../../core/models/Database.model';
+import { Database, QueryExecutor } from '../../core/models/Database.model';
 import * as VaultsRepository from './vaults.repository';
-import { VaultsRevisionsSchema, VaultsRevisionsWithNameSchema, VaultsSchema } from './vaults.schema';
-import { Vault, VaultContentDigest, VaultContentStream, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultRevision, VaultUpdate } from './vaults.types';
+import { VaultsSchema } from './vaults.schema';
+import { Vault, VaultContentDigest, VaultContentStream, VaultContentUpdate, VaultContentUpdateResult, VaultInsert, VaultUpdate } from './vaults.types';
 
 
 
-/* A vault weighs up to 32 MiB and keeps 10 revisions: without this limit, a single account could fill the disk.
-   A deleted vault counts until it is purged, as it keeps its bytes and its revisions until then. A user at the
-   limit who creates a vault never waits: the deleted vaults are purged first, from the one deleted first */
+/* Vaults a user can have, whatever their weight: the list of the vaults stays short */
 const MAX_VAULTS_PER_USER = 20;
 
-/* Revisions kept for each vault, to get a previous version back after a wrong synchronization */
-const MAX_REVISIONS_PER_VAULT = 10;
+/* Bytes the vaults of a user can weigh in total: without this limit, a few accounts could fill the disk
+   of the database with vaults of 32 MiB */
+const MAX_ACCOUNT_STORAGE_BYTES = AppConfig.max_account_storage_bytes;
 
-/* Days a deleted vault can be restored. The expired vaults of every user are purged at a regular interval
-   (see purge_deleted_vaults.job.ts), and the ones of a user also when the user lists, creates or deletes a vault */
-const VAULT_RETENTION_DAYS = AppConfig.vault_retention_days;
+const BYTES_PER_MEBIBYTE = 1024 * 1024;
 
 /* Bytes of a vault read from the database at once: a download only holds one chunk in memory, sent to the
    client before the next one is read, instead of a whole vault weighing up to 32 MiB */
-const CONTENT_CHUNK_BYTES = 1024 * 1024;
+const CONTENT_CHUNK_BYTES = BYTES_PER_MEBIBYTE;
 
 /* Reads the chunk of the bytes starting at offset, null when the bytes changed or are gone */
 type ContentChunkReader = (offset: number, length: number) => Promise<Buffer | null>;
@@ -34,16 +31,13 @@ type ContentChunkReader = (offset: number, length: number) => Promise<Buffer | n
 /* SELECT */
 /*========*/
 /**
- * Get all vaults of a user, without their bytes. The deleted vaults are left out, and the ones whose
- * retention delay is over are purged first.
+ * Get all vaults of a user, without their bytes.
  * @param userId The ID of the user.
  * @returns An array of Vault objects.
  * @throws AppError if there is an issue retrieving the vaults.
  */
 export async function selectVaults(userId: number): Promise<Vault[]> {
     try {
-        await VaultsRepository.purgeExpiredVaults(poolExecutor, userId, VAULT_RETENTION_DAYS);
-
         const vaults = await VaultsRepository.selectVaults(userId);
         return VaultsSchema.array().parse(vaults);
     } catch (error) {
@@ -81,49 +75,15 @@ export async function selectVaultContent(userId: number, vaultId: string): Promi
             return VaultsRepository.selectVaultContentChunk(userId, vaultId, vault.version, offset, length);
         };
 
-        return { ...describeContent(vault), chunks: readContentChunks(vault.size_bytes, readChunk) };
+        return {
+            name: vault.name,
+            version: vault.version,
+            content_sha256: vault.content_sha256,
+            size_bytes: vault.size_bytes,
+            chunks: readContentChunks(vault.size_bytes, readChunk),
+        };
     } catch (error) {
         throw (error instanceof ZodError) ? new AppError("Failed to parse vault", 500) : error;
-    }
-}
-
-/**
- * Get all revisions of a vault of a user, without their bytes.
- * The vault is read first, so that a vault of another user answers 404 rather than an empty list.
- * @param userId The ID of the user.
- * @param vaultId The ID of the vault.
- * @returns An array of VaultRevision objects, from the most recent to the oldest.
- * @throws AppError 404 if the user has no vault with this ID, or if there is an issue retrieving the revisions.
- */
-export async function selectVaultRevisions(userId: number, vaultId: string): Promise<VaultRevision[]> {
-    try {
-        await VaultsRepository.selectVault(userId, vaultId);
-
-        const revisions = await VaultsRepository.selectVaultRevisions(userId, vaultId);
-        return VaultsRevisionsSchema.array().parse(revisions);
-    } catch (error) {
-        throw (error instanceof ZodError) ? new AppError("Failed to parse vault revisions", 500) : error;
-    }
-}
-
-/**
- * Get a revision of a vault of a user with its bytes, read chunk by chunk while they are sent (see readContentChunks).
- * @param userId The ID of the user.
- * @param vaultId The ID of the vault.
- * @param revisionId The ID of the revision.
- * @returns The VaultContentStream object, named after the vault.
- * @throws AppError 404 if the user has no such revision, or if there is an issue retrieving the revision.
- */
-export async function selectVaultRevisionContent(userId: number, vaultId: string, revisionId: number): Promise<VaultContentStream> {
-    try {
-        const revision = VaultsRevisionsWithNameSchema.parse(await VaultsRepository.selectVaultRevision(userId, vaultId, revisionId));
-        const readChunk: ContentChunkReader = (offset, length) => {
-            return VaultsRepository.selectVaultRevisionContentChunk(userId, vaultId, revisionId, offset, length);
-        };
-
-        return { ...describeContent(revision), chunks: readContentChunks(revision.size_bytes, readChunk) };
-    } catch (error) {
-        throw (error instanceof ZodError) ? new AppError("Failed to parse vault revision", 500) : error;
     }
 }
 
@@ -133,14 +93,12 @@ export async function selectVaultRevisionContent(userId: number, vaultId: string
 /*========*/
 /**
  * Insert a new vault for a user, with the digest of its bytes.
- * The vaults of the user are counted and the new one is inserted in one transaction, on the vaults of the
- * user locked: two creations sent at the same time cannot both pass the limit. The vaults whose retention
- * delay is over are purged first, so that they do not count. When the user is still at the limit, the deleted
- * vaults are purged before their retention delay is over, from the one deleted first, to make room.
+ * The vaults of the user are counted, weighed and the new one is inserted in one transaction, on the vaults
+ * of the user locked: two uploads sent at the same time cannot both pass a limit.
  * @param vaultInsert The vault to insert.
  * @returns The newly created Vault object, without its bytes.
- * @throws AppError 403 if the user already has too many vaults that are not deleted, 409 if the user already
- * has a vault with this name, or if there is an issue inserting the vault.
+ * @throws AppError 403 if the user already has too many vaults, 507 if the vaults of the user would weigh
+ * too much, 409 if the user already has a vault with this name, or if there is an issue inserting the vault.
  */
 export async function insertVault(vaultInsert: VaultInsert): Promise<Vault> {
     try {
@@ -148,8 +106,8 @@ export async function insertVault(vaultInsert: VaultInsert): Promise<Vault> {
 
         const vault = await Database.transaction(async (execute): Promise<Vault> => {
             await VaultsRepository.lockVaultsOfUser(execute, vaultInsert.user_id);
-            await VaultsRepository.purgeExpiredVaults(execute, vaultInsert.user_id, VAULT_RETENTION_DAYS);
-            await makeRoomForNewVault(execute, vaultInsert.user_id);
+            await checkVaultsCount(execute, vaultInsert.user_id);
+            await checkAccountStorage(execute, vaultInsert.user_id, vaultRow.size_bytes);
 
             return VaultsRepository.insertVault(execute, vaultRow);
         });
@@ -182,13 +140,14 @@ export async function updateVault(vaultUpdate: VaultUpdate): Promise<Vault> {
 
 /**
  * Replace the bytes of a vault of a user, if the client is up to date.
- * The previous bytes are archived as a revision and the version of the vault grows by one. A client holding
- * an older version gets the current vault back instead, to synchronize before trying again.
+ * The previous bytes are not kept and the version of the vault grows by one. A client holding an older
+ * version gets the current vault back instead, to synchronize before trying again.
  * Everything happens in one transaction, on a locked vault: two devices cannot update it at the same time.
- * The previous bytes are archived inside the database: only the new ones go through the memory of the API.
+ * The vaults of the user are locked first, like for a creation: two uploads cannot both pass the storage limit.
  * @param vaultContentUpdate The vault to update, with its new bytes and the version the client last saw.
  * @returns The updated Vault object, or the current one when the client was not up to date (conflict).
- * @throws AppError 404 if the user has no vault with this ID, or if there is an issue updating the vault.
+ * @throws AppError 404 if the user has no vault with this ID, 507 if the vaults of the user would weigh too much,
+ * or if there is an issue updating the vault.
  */
 export async function updateVaultContent(vaultContentUpdate: VaultContentUpdate): Promise<VaultContentUpdateResult> {
     try {
@@ -196,12 +155,12 @@ export async function updateVaultContent(vaultContentUpdate: VaultContentUpdate)
         const digest = digestContent(vaultContent.content);
 
         const result = await Database.transaction(async (execute): Promise<VaultContentUpdateResult> => {
+            await VaultsRepository.lockVaultsOfUser(execute, vaultContent.user_id);
             const currentVault = await VaultsRepository.selectVaultForUpdate(execute, vaultContent.user_id, vaultContent.id);
             if (currentVault.version !== expected_version) return { conflict: true, vault: currentVault };
 
-            await VaultsRepository.archiveVaultContent(execute, currentVault.id);
+            await checkAccountStorage(execute, vaultContent.user_id, digest.size_bytes - currentVault.size_bytes);
             const updatedVault = await VaultsRepository.updateVaultContent(execute, { ...vaultContent, ...digest });
-            await VaultsRepository.deleteVaultRevisionsBeyond(execute, vaultContent.id, MAX_REVISIONS_PER_VAULT);
 
             return { conflict: false, vault: updatedVault };
         });
@@ -212,30 +171,12 @@ export async function updateVaultContent(vaultContentUpdate: VaultContentUpdate)
     }
 }
 
-/**
- * Restore a deleted vault of a user, while its retention delay is not over.
- * @param userId The ID of the user.
- * @param vaultId The ID of the vault to restore.
- * @returns The restored Vault object, without its bytes.
- * @throws AppError 404 if the user has no deleted vault with this ID that can still be restored, 409 if the user
- * created another vault with its name in the meantime, or if there is an issue restoring the vault.
- */
-export async function restoreVault(userId: number, vaultId: string): Promise<Vault> {
-    try {
-        const vault = await VaultsRepository.restoreVault(userId, vaultId, VAULT_RETENTION_DAYS);
-        return VaultsSchema.parse(vault);
-    } catch (error) {
-        throw (error instanceof ZodError) ? new AppError("Failed to parse vault (vault restored successfully)", 500) : error;
-    }
-}
-
 
 /*========*/
 /* DELETE */
 /*========*/
 /**
- * Delete a vault of a user. The vault is only marked as deleted: it can be restored, with its revisions,
- * until its retention delay is over. The vaults of the user whose delay is over are purged first.
+ * Delete a vault of a user, for good: nothing of it is kept, and nothing can restore it.
  * @param userId The ID of the user.
  * @param vaultId The ID of the vault to delete.
  * @returns The deleted Vault object, without its bytes.
@@ -243,8 +184,6 @@ export async function restoreVault(userId: number, vaultId: string): Promise<Vau
  */
 export async function deleteVault(userId: number, vaultId: string): Promise<Vault> {
     try {
-        await VaultsRepository.purgeExpiredVaults(poolExecutor, userId, VAULT_RETENTION_DAYS);
-
         const vault = await VaultsRepository.deleteVault(userId, vaultId);
         return VaultsSchema.parse(vault);
     } catch (error) {
@@ -255,9 +194,8 @@ export async function deleteVault(userId: number, vaultId: string): Promise<Vaul
 
 
 /**
- * Delete for good every vault of a user, the deleted ones included, with their revisions: the user deletes
- * the account. Nothing can be restored afterwards. The vaults of the user are locked first: a vault created
- * at the same time, by another device, cannot outlive the deletion.
+ * Delete for good every vault of a user: the user deletes the account. The vaults of the user are locked
+ * first: a vault created at the same time, by another device, cannot outlive the deletion.
  * @param userId The ID of the user.
  * @returns The vaults deleted, without their bytes.
  * @throws AppError if there is an issue deleting the vaults.
@@ -277,51 +215,39 @@ export async function deleteVaults(userId: number): Promise<Vault[]> {
 
 
 
-/**
- * Delete for good the deleted vaults of every user whose retention delay is over, with their revisions.
- * @returns The number of vaults purged.
- * @throws AppError if there is an issue purging the vaults.
- */
-export async function purgeExpiredVaultsOfAllUsers(): Promise<number> {
-    return VaultsRepository.purgeExpiredVaultsOfAllUsers(VAULT_RETENTION_DAYS);
-}
-
-
-
 /*===========*/
 /* UTILITIES */
 /*===========*/
 /**
- * Make room for a new vault of a user who already has MAX_VAULTS_PER_USER vaults, the deleted ones included:
- * the deleted vaults are purged, from the one deleted first, until the new vault fits. The user is only
- * refused when the vaults that are not deleted already fill the limit.
- * @param execute The executor of the transaction creating the vault.
+ * Check that a user can have one more vault.
+ * @param execute The executor of the transaction creating the vault, which locked the vaults of the user.
  * @param userId The ID of the user.
- * @throws AppError 403 if the user has reached the limit with vaults that are not deleted.
+ * @throws AppError 403 if the user already has MAX_VAULTS_PER_USER vaults.
  */
-async function makeRoomForNewVault(execute: QueryExecutor, userId: number): Promise<void> {
+async function checkVaultsCount(execute: QueryExecutor, userId: number): Promise<void> {
     const vaultsCount = await VaultsRepository.countVaults(execute, userId);
     if (vaultsCount < MAX_VAULTS_PER_USER) return;
-
-    const vaultsToPurgeCount = vaultsCount - MAX_VAULTS_PER_USER + 1;
-    const purgedVaultsCount = await VaultsRepository.purgeOldestDeletedVaults(execute, userId, vaultsToPurgeCount);
-    if (purgedVaultsCount === vaultsToPurgeCount) return;
 
     throw new AppError(`A user cannot have more than ${MAX_VAULTS_PER_USER} vaults`, 403);
 }
 
 /**
- * Keep what describes the bytes of a vault or of a revision, sent in the headers of the content routes.
- * @param content The vault or the revision, with the name of its vault.
- * @returns Its name, its version, the SHA-256 and the size of its bytes.
+ * Check that the vaults of a user can weigh more bytes, without going over MAX_ACCOUNT_STORAGE_BYTES.
+ * An upload that adds no byte always passes: a user who is over a limit that was lowered can still
+ * synchronize the vaults that do not grow, and delete some to get under the limit again.
+ * @param execute The executor of the transaction storing the bytes, which locked the vaults of the user.
+ * @param userId The ID of the user.
+ * @param addedBytes The bytes the upload adds to the account: the size of a new vault, or the difference
+ * between the new bytes of a vault and the ones they replace.
+ * @throws AppError 507 if the vaults of the user would weigh more than the limit.
  */
-function describeContent(content: Pick<Vault, "name" | "version" | "content_sha256" | "size_bytes">): Omit<VaultContentStream, "chunks"> {
-    return {
-        name: content.name,
-        version: content.version,
-        content_sha256: content.content_sha256,
-        size_bytes: content.size_bytes,
-    };
+async function checkAccountStorage(execute: QueryExecutor, userId: number, addedBytes: number): Promise<void> {
+    if (addedBytes <= 0) return;
+
+    const storedBytes = await VaultsRepository.sumVaultsSizeBytes(execute, userId);
+    if (storedBytes + addedBytes <= MAX_ACCOUNT_STORAGE_BYTES) return;
+
+    throw new AppError(`The vaults of a user cannot weigh more than ${MAX_ACCOUNT_STORAGE_BYTES / BYTES_PER_MEBIBYTE} MiB in total`, 507);
 }
 
 /**

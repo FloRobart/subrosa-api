@@ -2,10 +2,10 @@ import { z } from "zod";
 
 
 
-/* Largest value of an INTEGER column of PostgreSQL: a bigger id cannot exist, and would make the query fail */
+/* Largest value of an INTEGER column of PostgreSQL: a bigger version cannot exist, and would make the query fail */
 export const POSTGRESQL_INTEGER_MAX = 2147483647;
 
-/* Decimal digits only, at most the 10 of POSTGRESQL_INTEGER_MAX: "0x10", "1e2" or "1.5" are not ids */
+/* Decimal digits only, at most the 10 of POSTGRESQL_INTEGER_MAX: "0x10", "1e2" or "1.5" are not versions */
 const DECIMAL_INTEGER_PATTERN = /^\d{1,10}$/;
 
 /* Positive integer that fits an INTEGER column of PostgreSQL */
@@ -21,6 +21,14 @@ const VAULT_NAME_MAX_LENGTH = 255;
    The extension is .kdbx, in lower case. Every check is linear: no name can make the regex backtrack */
 const VAULT_NAME_PATTERN = /^[\p{L}\p{N}_\-(')][\p{L}\p{M}\p{N} ._\-(')]*(?<![ .])\.kdbx$/u;
 
+/* Characters the allow list takes for letters or accents although they draw nothing: a name made of them
+   would look empty, and two different names could look the same. They are the characters Unicode asks to
+   ignore when drawing a text (Default_Ignorable_Code_Point): the fillers of Hangul (U+115F, U+1160, U+3164,
+   U+FFA0), the combining grapheme joiner (U+034F), the inherent vowels of Khmer (U+17B4, U+17B5) and the
+   variation selectors (U+180B to U+180F, U+FE00 to U+FE0F, U+E0100 to U+E01EF). The filler of Khitan
+   (U+16FE4) draws nothing either, without being one of them */
+const INVISIBLE_CHARACTER_PATTERN = /[\p{Default_Ignorable_Code_Point}\u{16FE4}]/u;
+
 /* Names Windows keeps for its devices, whatever their case and extension: such a file cannot be created */
 const WINDOWS_RESERVED_NAME_PATTERN = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *\./i;
 
@@ -33,7 +41,13 @@ const VaultNameSchema = z.string()
     .min(1)
     .max(VAULT_NAME_MAX_LENGTH)
     .regex(VAULT_NAME_PATTERN)
+    .refine((name) => !INVISIBLE_CHARACTER_PATTERN.test(name), { message: "Invisible character" })
     .refine((name) => !WINDOWS_RESERVED_NAME_PATTERN.test(name), { message: "Reserved file name" });
+
+/* Name of a vault as the database returns it. It was checked against the allow list when it was stored,
+   and is not checked again: the allow list grows stricter over time, and a name stored under an older
+   rule would otherwise make every answer naming this vault fail */
+const StoredVaultNameSchema = z.string();
 
 /* SHA-256 of the bytes of a vault, in lower case hexadecimal, as the server computes it */
 const ContentSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -47,10 +61,10 @@ const VaultContentBytesSchema = z.instanceof(Buffer);
 /* UTILITIES */
 /*===========*/
 /**
- * Converts the text of an id into a number, when it is only made of decimal digits.
+ * Converts the text of a version into a number, when it is only made of decimal digits.
  * Any other text is left as is, for the schema of the number to refuse it.
- * @param value The text of the id, or anything else
- * @returns The id as a number, or the value untouched
+ * @param value The text of the version, or anything else
+ * @returns The version as a number, or the value untouched
  */
 function parseDecimalInteger(value: unknown): unknown {
     if (typeof value === "string" && DECIMAL_INTEGER_PATTERN.test(value)) return Number(value);
@@ -84,13 +98,11 @@ function decodeUtf8Header(value: unknown): unknown {
 export const VaultsSchema = z.object({
     id: z.uuid(),
     user_id: z.int().min(1),
-    name: VaultNameSchema,
+    name: StoredVaultNameSchema,
     size_bytes: z.int().min(1),
     content_sha256: ContentSha256Schema,
     version: z.int().min(1),
 
-    /* When the vault was deleted, until it is restored or purged. null for a vault that is not deleted */
-    deleted_at: z.date().nullable().readonly(),
     created_at: z.date().readonly(),
     updated_at: z.date().readonly(),
 });
@@ -99,22 +111,6 @@ export const VaultsSchema = z.object({
 export const VaultsContentDigestSchema = VaultsSchema.pick({
     size_bytes: true,
     content_sha256: true,
-});
-
-/* Metadata of a revision: the bytes of a vault before one of its updates */
-export const VaultsRevisionsSchema = z.object({
-    id: z.int().min(1),
-    vault_id: z.uuid(),
-    version: z.int().min(1),
-    size_bytes: z.int().min(1),
-    content_sha256: ContentSha256Schema,
-
-    created_at: z.date().readonly(),
-});
-
-/* Revision with the name of its vault, which the content route sends as the name of the file */
-export const VaultsRevisionsWithNameSchema = VaultsRevisionsSchema.extend({
-    name: VaultNameSchema,
 });
 
 
@@ -130,8 +126,8 @@ export const VaultsInsertHeadersSchema = z.object({
 /* New vault, as the controller gives it to the service */
 export const VaultsInsertSchema = VaultsSchema.pick({
     user_id: true,
-    name: true,
 }).extend({
+    name: VaultNameSchema,
     content: VaultContentBytesSchema,
 });
 
@@ -148,8 +144,8 @@ export const VaultsIdSchema = z.object({
 });
 
 /* Renaming of a vault, sent as a JSON body */
-export const VaultsUpdateBodySchema = VaultsSchema.pick({
-    name: true,
+export const VaultsUpdateBodySchema = z.object({
+    name: VaultNameSchema,
 });
 
 /* Renaming of a vault, as the controller gives it to the service */
@@ -179,11 +175,3 @@ export const VaultsContentUpdateRowSchema = VaultsContentUpdateSchema.omit({
     expected_version: true,
 }).extend(VaultsContentDigestSchema.shape);
 
-
-
-/*===========*/
-/* REVISIONS */
-/*===========*/
-export const VaultsRevisionsIdSchema = VaultsIdSchema.extend({
-    revisionId: z.preprocess(parseDecimalInteger, PositiveIntegerSchema),
-});

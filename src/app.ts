@@ -8,6 +8,7 @@ import { defaultRouteHandler } from './core/middlewares/default_route.middleware
 import path from 'node:path';
 import helmet from 'helmet';
 import { helmetOptions } from './core/middlewares/helmet_http_headers.middleware';
+import healthRoutes from './modules/health/health.routes';
 import vaultsRoutes from './modules/vaults/vaults.routes';
 import { authorizationValidator } from './core/middlewares/validators/auth_validator.middleware';
 import { jsonBodyParser } from './core/middlewares/json_body_parser.middleware';
@@ -47,8 +48,11 @@ app.use(limiter);
 /* Body parser of the JSON routes: the content routes read the bytes of a vault themselves (see rawBodyValidator) */
 app.use(jsonBodyParser);
 
-/* Health Check */
+/* Liveness check: the server is running, whatever the state of its database */
 app.get('/', (_req, res) => { res.status(200).send('HEALTH CHECK') });
+
+/* Health check of the container, before the authentication: it also asks the database */
+app.use('/health', healthRoutes);
 
 /* Favicon */
 app.get("/favicon.ico", (_req, res) => {

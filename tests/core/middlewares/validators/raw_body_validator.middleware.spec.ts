@@ -16,7 +16,7 @@ jest.mock('../../../../src/core/utils/logger');
 const AUTHENTICATED_USER = { id: 42 };
 
 /* First bytes of an envelope sealed by the application: "SRVE" then the version */
-const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x01];
+const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x02];
 
 /* Smallest envelope: its 49-byte header and the 16-byte authentication tag */
 const ENVELOPE_MIN_LENGTH = 65;
@@ -97,9 +97,19 @@ describe('Raw body validator tests', () => {
 
     it('Refuses an envelope of an unknown version', async () => {
         const unknownVersion = buildEnvelopeContent(ENVELOPE_MIN_LENGTH);
-        unknownVersion[4] = 0x02;
+        unknownVersion[4] = 0x03;
 
         const response = await postContent(url, unknownVersion);
+
+        expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
+    });
+
+
+    it('Refuses an envelope of version 1, which does not tell which vault and which version of it it holds', async () => {
+        const firstVersion = buildEnvelopeContent(ENVELOPE_MIN_LENGTH);
+        firstVersion[4] = 0x01;
+
+        const response = await postContent(url, firstVersion);
 
         expect(response).toEqual({ status: 400, body: 'Invalid vault file' });
     });

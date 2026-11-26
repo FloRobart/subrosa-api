@@ -6,8 +6,8 @@ import { ifMatchValidator } from "../../core/middlewares/validators/if_match_val
 import { paramsValidator } from "../../core/middlewares/validators/params_query_validator.middleware";
 import { rawBodyValidator } from "../../core/middlewares/validators/raw_body_validator.middleware";
 import { userWriteLimiter } from "../../core/middlewares/user_write_limiter.middleware";
-import { contentConcurrencyLimiter, uploadConcurrencyLimiter, userContentConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
-import { VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsRevisionsIdSchema, VaultsUpdateBodySchema } from "./vaults.schema";
+import { downloadConcurrencyLimiter, uploadConcurrencyLimiter, userDownloadConcurrencyLimiter, userUploadConcurrencyLimiter } from "../../core/middlewares/concurrency_limiter.middleware";
+import { VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsUpdateBodySchema } from "./vaults.schema";
 
 
 
@@ -115,7 +115,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *     tags:
  *       - Vaults
  *     summary: Download the bytes of a vault of the authenticated user
- *     description: Download the envelope of a vault associated with the authenticated user, as is. The server never decrypts it.
+ *     description: Download the envelope of a vault associated with the authenticated user, as is. The server never decrypts it. A download that lasts longer than DOWNLOAD_TIMEOUT (5 minutes by default) is cut off, the Content-Length header lets the client see it.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -173,7 +173,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *             schema:
  *               $ref: '#/components/schemas/error404'
  *       429:
- *         description: Too many requests. The user already has the maximum number of requests in progress on the content routes, try again after the number of seconds given by the Retry-After header.
+ *         description: Too many requests. The user already has the maximum number of downloads in progress, try again after the number of seconds given by the Retry-After header.
  *         headers:
  *           Retry-After:
  *             description: Seconds to wait before trying again
@@ -191,7 +191,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *             schema:
  *               $ref: '#/components/schemas/error500'
  *       503:
- *         description: Service unavailable. Too many requests are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
+ *         description: Service unavailable. Too many downloads are already in progress, try again after the number of seconds given by the Retry-After header.
  *         headers:
  *           Retry-After:
  *             description: Seconds to wait before trying again
@@ -203,168 +203,7 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *             schema:
  *               $ref: '#/components/schemas/error503'
  */
-router.get('/:id/content', userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsIdSchema), VaultsController.selectVaultContent);
-
-
-/**
- * @swagger
- * /vaults/{id}/revisions:
- *   get:
- *     tags:
- *       - Vaults
- *     summary: Retrieve the revisions of a vault of the authenticated user
- *     description: Retrieve the metadata of the revisions of a vault associated with the authenticated user, from the most recent to the oldest. Only the 10 most recent revisions are kept.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *           example: "0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d"
- *     responses:
- *       200:
- *         description: A list of revisions
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/VaultRevisions'
- *       204:
- *         description: No content. The vault has no revision yet.
- *       400:
- *         description: Bad request. Please check the input data.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error400'
- *       401:
- *         description: Unauthorized access.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error401'
- *       404:
- *         description: Not found. The authenticated user has no vault with this id.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error404'
- *       500:
- *         description: Internal server error. Please create an issue on Github
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error500'
- */
-router.get('/:id/revisions', paramsValidator(VaultsIdSchema), VaultsController.selectVaultRevisions);
-
-
-/**
- * @swagger
- * /vaults/{id}/revisions/{revisionId}/content:
- *   get:
- *     tags:
- *       - Vaults
- *     summary: Download the bytes of a revision of a vault of the authenticated user
- *     description: Download the envelope of a vault associated with the authenticated user as it was before one of its updates.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *           example: "0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d"
- *       - in: path
- *         name: revisionId
- *         required: true
- *         schema:
- *           type: integer
- *           example: 1
- *     responses:
- *       200:
- *         description: The bytes of the revision
- *         headers:
- *           ETag:
- *             description: The version of the vault these bytes belonged to
- *             schema:
- *               type: string
- *               example: '"2"'
- *           X-Vault-Version:
- *             description: The version of the vault these bytes belonged to
- *             schema:
- *               type: integer
- *               example: 2
- *           X-Vault-Sha256:
- *             description: SHA-256 of the bytes, in lower case hexadecimal
- *             schema:
- *               type: string
- *               example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
- *           Content-Disposition:
- *             description: The name of the vault, as a file to save. A name with accents or another script is percent-encoded in the filename* parameter (RFC 5987), next to an ASCII fallback.
- *             schema:
- *               type: string
- *               example: "attachment; filename=\"Mes cl?s.kdbx\"; filename*=UTF-8''Mes%20cl%C3%A9s.kdbx"
- *         content:
- *           application/octet-stream:
- *             schema:
- *               $ref: '#/components/schemas/VaultsContent'
- *       400:
- *         description: Bad request. Please check the input data.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error400'
- *       401:
- *         description: Unauthorized access.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error401'
- *       404:
- *         description: Not found. The authenticated user has no such revision.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error404'
- *       429:
- *         description: Too many requests. The user already has the maximum number of requests in progress on the content routes, try again after the number of seconds given by the Retry-After header.
- *         headers:
- *           Retry-After:
- *             description: Seconds to wait before trying again
- *             schema:
- *               type: integer
- *               example: 1
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error429'
- *       500:
- *         description: Internal server error. Please create an issue on Github
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error500'
- *       503:
- *         description: Service unavailable. Too many requests are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
- *         headers:
- *           Retry-After:
- *             description: Seconds to wait before trying again
- *             schema:
- *               type: integer
- *               example: 1
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error503'
- */
-router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, contentConcurrencyLimiter, paramsValidator(VaultsRevisionsIdSchema), VaultsController.selectVaultRevisionContent);
+router.get('/:id/content', userDownloadConcurrencyLimiter, downloadConcurrencyLimiter, paramsValidator(VaultsIdSchema), VaultsController.selectVaultContent);
 
 
 /*========*/
@@ -384,7 +223,7 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *       - in: header
  *         name: X-Vault-Name
  *         required: true
- *         description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx (lower case). The base name holds letters and digits of any script, combining accents, spaces and _ - . ( ) ' only; it starts neither with a dot, a space nor an accent, ends neither with a dot nor a space, and is not a name Windows keeps for a device (CON, NUL, COM1...). Normalized to NFC. Sent in UTF-8 when it holds accents or another script.
+ *         description: Name of the KeePass file, from 1 to 255 characters, ending with .kdbx (lower case). The base name holds letters and digits of any script, combining accents, spaces and _ - . ( ) ' only, without any character that draws nothing (Hangul fillers, variation selectors...); it starts neither with a dot, a space nor an accent, ends neither with a dot nor a space, and is not a name Windows keeps for a device (CON, NUL, COM1...). Normalized to NFC. Sent in UTF-8 when it holds accents or another script.
  *         schema:
  *           type: string
  *           example: "subrosa_keepass_2026-11-09_16-30-12.kdbx"
@@ -414,11 +253,13 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *             schema:
  *               $ref: '#/components/schemas/error401'
  *       403:
- *         description: Forbidden. The user already has the maximum number of vaults (20) that are not deleted. A deleted vault never blocks a creation, as it is purged first, from the one deleted first.
+ *         description: Forbidden. The user already has the maximum number of vaults (20).
  *         content:
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error403'
+ *       408:
+ *         description: Request timeout. The request was not received within REQUEST_TIMEOUT (60 seconds by default), the connection is closed.
  *       409:
  *         description: Conflict. The user already has a vault with this name.
  *         content:
@@ -438,7 +279,7 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *             schema:
  *               $ref: '#/components/schemas/error415'
  *       429:
- *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of requests in progress on the content routes.
+ *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of uploads in progress.
  *         content:
  *           application/json:
  *             schema:
@@ -450,7 +291,7 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *             schema:
  *               $ref: '#/components/schemas/error500'
  *       503:
- *         description: Service unavailable. Too many requests are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
+ *         description: Service unavailable. Too many uploads are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
  *         headers:
  *           Retry-After:
  *             description: Seconds to wait before trying again
@@ -461,8 +302,14 @@ router.get('/:id/revisions/:revisionId/content', userContentConcurrencyLimiter, 
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error503'
+ *       507:
+ *         description: Insufficient storage. With these bytes, the vaults of the user would weigh more than MAX_ACCOUNT_STORAGE_MEBIBYTES in total (128 MiB by default). Nothing changes.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error507'
  */
-router.post('/', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, uploadConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
+router.post('/', userWriteLimiter, userUploadConcurrencyLimiter, uploadConcurrencyLimiter, headersValidator(VaultsInsertHeadersSchema), rawBodyValidator, VaultsController.insertVault);
 
 
 /*========*/
@@ -540,7 +387,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *     tags:
  *       - Vaults
  *     summary: Replace the bytes of a vault of the authenticated user
- *     description: Upload the new envelope of a vault associated with the authenticated user. The If-Match header carries the version the client last saw. If it is still the current one, the previous bytes are archived as a revision, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again.
+ *     description: Upload the new envelope of a vault associated with the authenticated user. The If-Match header carries the version the client last saw. If it is still the current one, the new bytes replace the previous ones, which are not kept, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -589,6 +436,8 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error404'
+ *       408:
+ *         description: Request timeout. The request was not received within REQUEST_TIMEOUT (60 seconds by default), the connection is closed.
  *       409:
  *         description: Conflict. The vault changed since the version sent in If-Match. The body is the current vault, untouched.
  *         content:
@@ -614,7 +463,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/error428'
  *       429:
- *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of requests in progress on the content routes.
+ *         description: Too many requests. The IP address exceeded its number of requests, the user its number of uploads, or the user already has the maximum number of uploads in progress.
  *         content:
  *           application/json:
  *             schema:
@@ -626,7 +475,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *             schema:
  *               $ref: '#/components/schemas/error500'
  *       503:
- *         description: Service unavailable. Too many requests are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
+ *         description: Service unavailable. Too many uploads are already holding a vault in memory, try again after the number of seconds given by the Retry-After header.
  *         headers:
  *           Retry-After:
  *             description: Seconds to wait before trying again
@@ -637,67 +486,14 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/error503'
+ *       507:
+ *         description: Insufficient storage. With these bytes, the vaults of the user would weigh more than MAX_ACCOUNT_STORAGE_MEBIBYTES in total (128 MiB by default). Nothing changes.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/error507'
  */
-router.put('/:id/content', userWriteLimiter, userContentConcurrencyLimiter, contentConcurrencyLimiter, uploadConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
-
-
-/**
- * @swagger
- * /vaults/{id}/restore:
- *   post:
- *     tags:
- *       - Vaults
- *     summary: Restore a deleted vault of the authenticated user
- *     description: Restore a vault deleted by the authenticated user, with its revisions, while its retention delay (30 days by default) is not over. The vault is listed and readable again, with the same id.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *           example: "0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d"
- *     responses:
- *       200:
- *         description: Restored vault
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/Vaults'
- *       400:
- *         description: Bad request. Please check the input data.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error400'
- *       401:
- *         description: Unauthorized access.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error401'
- *       404:
- *         description: Not found. The authenticated user has no deleted vault with this id, or its retention delay is over.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error404'
- *       409:
- *         description: Conflict. The user created another vault with the name of the deleted one in the meantime.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error409'
- *       500:
- *         description: Internal server error. Please create an issue on Github
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/error500'
- */
-router.post('/:id/restore', paramsValidator(VaultsIdSchema), VaultsController.restoreVault);
+router.put('/:id/content', userWriteLimiter, userUploadConcurrencyLimiter, uploadConcurrencyLimiter, paramsValidator(VaultsIdSchema), ifMatchValidator(VaultsIfMatchSchema), rawBodyValidator, VaultsController.updateVaultContent);
 
 
 /*========*/
@@ -710,7 +506,7 @@ router.post('/:id/restore', paramsValidator(VaultsIdSchema), VaultsController.re
  *     tags:
  *       - Vaults
  *     summary: Delete a vault of the authenticated user
- *     description: Delete a vault associated with the authenticated user. The vault disappears from the listings and answers 404, but it is kept with its revisions during a retention delay (30 days by default), in which POST /vaults/{id}/restore brings it back. Once the delay is over, the vault and its revisions are deleted for good.
+ *     description: Delete a vault associated with the authenticated user, for good. Nothing of it is kept and nothing can restore it.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -723,7 +519,7 @@ router.post('/:id/restore', paramsValidator(VaultsIdSchema), VaultsController.re
  *           example: "0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d"
  *     responses:
  *       200:
- *         description: Deleted vault, with the date of its deletion in deleted_at
+ *         description: Deleted vault, without its bytes
  *         content:
  *           application/json:
  *             schema:
@@ -763,7 +559,7 @@ router.delete('/:id', paramsValidator(VaultsIdSchema), VaultsController.deleteVa
  *     tags:
  *       - Vaults
  *     summary: Delete every vault of the authenticated user for good
- *     description: Delete for good every vault of the authenticated user, the deleted ones included, with their revisions. Used when the user deletes the account. Unlike DELETE /vaults/{id}, nothing is kept and nothing can be restored.
+ *     description: Delete for good every vault of the authenticated user. Used when the user deletes the account. Nothing is kept and nothing can be restored.
  *     security:
  *       - bearerAuth: []
  *     responses:

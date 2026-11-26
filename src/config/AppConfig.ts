@@ -7,6 +7,10 @@ dotenv.config();
 
 
 
+const BYTES_PER_MEBIBYTE = 1024 * 1024;
+
+
+
 interface AppConfigInterface {
     /* Application configuration */
     readonly app_name: string;
@@ -15,6 +19,12 @@ interface AppConfigInterface {
     readonly base_url: string;
     readonly app_env: string;
     readonly log_format: string;
+    /* Longest time to receive a whole request, body included, in milliseconds: beyond it, the connection is closed */
+    readonly request_timeout: number;
+    /* Longest time to send the bytes of a vault to a client, in milliseconds: beyond it, the download is stopped */
+    readonly download_timeout: number;
+    /* Time left to the requests in progress when the server is asked to stop, in milliseconds */
+    readonly shutdown_timeout: number;
 
     /* Database */
     readonly db_uri: string;
@@ -26,10 +36,8 @@ interface AppConfigInterface {
     readonly db_idle_timeout: number;
 
     /* Vaults */
-    /* Days a deleted vault can be restored, before it is purged with its revisions */
-    readonly vault_retention_days: number;
-    /* Interval between two purges of the deleted vaults whose retention delay is over, in milliseconds */
-    readonly vault_purge_interval: number;
+    /* Bytes the vaults of a single user can weigh in total */
+    readonly max_account_storage_bytes: number;
 
     /* Rate Limiting */
     readonly request_limit_per_second: number;
@@ -37,12 +45,14 @@ interface AppConfigInterface {
     /* Number of vault uploads a user can make in a window, whatever the IP addresses they come from */
     readonly user_write_limit: number;
     readonly user_write_limit_window: number;
-    /* Number of requests the content routes handle at the same time: each one holds a vault in memory */
-    readonly max_concurrent_content_requests: number;
-    /* Number of requests of a single user the content routes handle at the same time */
-    readonly max_concurrent_content_requests_per_user: number;
+    /* Number of downloads handled at the same time: each one only holds a chunk of a vault in memory */
+    readonly max_concurrent_downloads: number;
+    /* Number of downloads of a single user handled at the same time */
+    readonly max_concurrent_downloads_per_user: number;
     /* Number of uploads handled at the same time: each one holds its vault two or three times in memory */
     readonly max_concurrent_uploads: number;
+    /* Number of uploads of a single user handled at the same time */
+    readonly max_concurrent_uploads_per_user: number;
 
     /* Authentication */
     readonly auth_app_url: string;
@@ -88,6 +98,18 @@ function readDuration(name: string, defaultValue: StringValue): number {
 }
 
 /**
+ * Reads a positive integer from a variable of the environment.
+ * @param name The name of the variable
+ * @param defaultValue The number used when the variable is not set, is not a number or is not positive
+ * @returns The number
+ */
+function readPositiveInteger(name: string, defaultValue: number): number {
+    const value = Math.round(Number(process.env[name]));
+
+    return value > 0 ? value : defaultValue;
+}
+
+/**
  * Builds the connection URI of the database. The user and the password are percent-encoded: a password
  * holding a reserved character ("@", "/", ":", "#"...) would otherwise break the URI.
  * @returns The connection URI
@@ -109,6 +131,9 @@ const config: AppConfigInterface = {
     /* Production when not set: a forgotten variable must not expose Swagger nor disable the Content-Security-Policy */
     app_env: process.env.APP_ENV?.toLowerCase() || 'prod',
     log_format: process.env.LOG_FORMAT || 'combined',
+    request_timeout: readDuration('REQUEST_TIMEOUT', "60s"),
+    download_timeout: readDuration('DOWNLOAD_TIMEOUT', "5min"),
+    shutdown_timeout: readDuration('SHUTDOWN_TIMEOUT', "25s"),
 
     /* Database */
     db_uri: buildDatabaseUri(),
@@ -117,17 +142,17 @@ const config: AppConfigInterface = {
     db_idle_timeout: readDuration('DB_IDLE_TIMEOUT', "30s"),
 
     /* Vaults */
-    vault_retention_days: Math.round(Number(process.env.VAULT_RETENTION_DAYS)) || 30,
-    vault_purge_interval: readDuration('VAULT_PURGE_INTERVAL', "1h"),
+    max_account_storage_bytes: readPositiveInteger('MAX_ACCOUNT_STORAGE_MEBIBYTES', 128) * BYTES_PER_MEBIBYTE,
 
     /* Rate Limiting */
-    request_limit_per_second: Math.round(Number(process.env.REQUEST_LIMIT_PER_SECOND)) || 10,
+    request_limit_per_second: readPositiveInteger('REQUEST_LIMIT_PER_SECOND', 10),
     request_limit_time: readDuration('REQUEST_LIMIT_TIME', "30min"),
-    user_write_limit: Math.round(Number(process.env.USER_WRITE_LIMIT)) || 60,
+    user_write_limit: readPositiveInteger('USER_WRITE_LIMIT', 60),
     user_write_limit_window: readDuration('USER_WRITE_LIMIT_WINDOW', "10min"),
-    max_concurrent_content_requests: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS)) || 4,
-    max_concurrent_content_requests_per_user: Math.round(Number(process.env.MAX_CONCURRENT_CONTENT_REQUESTS_PER_USER)) || 2,
-    max_concurrent_uploads: Math.round(Number(process.env.MAX_CONCURRENT_UPLOADS)) || 2,
+    max_concurrent_downloads: readPositiveInteger('MAX_CONCURRENT_DOWNLOADS', 16),
+    max_concurrent_downloads_per_user: readPositiveInteger('MAX_CONCURRENT_DOWNLOADS_PER_USER', 2),
+    max_concurrent_uploads: readPositiveInteger('MAX_CONCURRENT_UPLOADS', 2),
+    max_concurrent_uploads_per_user: readPositiveInteger('MAX_CONCURRENT_UPLOADS_PER_USER', 1),
 
     /* Authentication */
     auth_app_url: process.env.AUTH_APP_URL || 'http://localhost:26001',

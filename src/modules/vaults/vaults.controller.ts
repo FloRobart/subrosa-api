@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import AppConfig from '../../config/AppConfig';
 import * as logger from '../../core/utils/logger';
 import * as VaultsService from './vaults.service';
 import { VaultContentStream, VaultContentUpdate, VaultInsert, VaultUpdate } from './vaults.types';
@@ -60,46 +61,6 @@ export const selectVaultContent = async (req: Request, res: Response, next: Next
 
         const vaultContent = await VaultsService.selectVaultContent(userId, vaultId);
         await sendVaultContent(req, res, vaultContent);
-    } catch (error) {
-        handleContentError(res, next, error);
-    }
-};
-
-/**
- * Get all revisions of a vault of a user, without their bytes.
- * @param req.body.user The user object containing the user ID.
- * @param req.body.validatedData.params.id The ID of the vault.
- * @param res The response object.
- * @param next The next middleware function.
- */
-export const selectVaultRevisions = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const userId: number = req.body.user.id;
-        const vaultId: string = req.body.validatedData.params.id;
-
-        const revisions = await VaultsService.selectVaultRevisions(userId, vaultId);
-        res.status(revisions.length ? 200 : 204).json(revisions);
-    } catch (error) {
-        next(error);
-    }
-};
-
-/**
- * Get the bytes of a revision of a vault of a user.
- * @param req.body.user The user object containing the user ID.
- * @param req.body.validatedData.params.id The ID of the vault.
- * @param req.body.validatedData.params.revisionId The ID of the revision.
- * @param res The response object.
- * @param next The next middleware function.
- */
-export const selectVaultRevisionContent = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const userId: number = req.body.user.id;
-        const vaultId: string = req.body.validatedData.params.id;
-        const revisionId: number = req.body.validatedData.params.revisionId;
-
-        const revisionContent = await VaultsService.selectVaultRevisionContent(userId, vaultId, revisionId);
-        await sendVaultContent(req, res, revisionContent);
     } catch (error) {
         handleContentError(res, next, error);
     }
@@ -181,31 +142,12 @@ export const updateVaultContent = async (req: Request, res: Response, next: Next
     }
 };
 
-/**
- * Restore a deleted vault of a user, while its retention delay is not over.
- * @param req.body.user The user object containing the user ID.
- * @param req.body.validatedData.params.id The ID of the vault to restore.
- * @param res The response object.
- * @param next The next middleware function.
- */
-export const restoreVault = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const userId: number = req.body.user.id;
-        const vaultId: string = req.body.validatedData.params.id;
-
-        const vault = await VaultsService.restoreVault(userId, vaultId);
-        res.status(200).json(vault);
-    } catch (error) {
-        next(error);
-    }
-};
-
 
 /*========*/
 /* DELETE */
 /*========*/
 /**
- * Delete a vault of a user: it can be restored, with its revisions, until its retention delay is over.
+ * Delete a vault of a user, for good.
  * @param req.body.user The user object containing the user ID.
  * @param req.body.validatedData.params.id The ID of the vault to delete.
  * @param res The response object.
@@ -224,7 +166,7 @@ export const deleteVault = async (req: Request, res: Response, next: NextFunctio
 };
 
 /**
- * Delete for good every vault of a user, with their revisions: the user deletes the account.
+ * Delete for good every vault of a user: the user deletes the account.
  * @param req.body.user The user object containing the user ID.
  * @param res The response object.
  * @param next The next middleware function.
@@ -246,15 +188,17 @@ export const deleteVaults = async (req: Request, res: Response, next: NextFuncti
 /* UTILITIES */
 /*===========*/
 /**
- * Send the bytes of a vault or of one of its revisions, with the headers describing them.
+ * Send the bytes of a vault, with the headers describing them.
  * The version is also sent as the entity tag, which the client gives back in If-Match when it updates the vault.
  * The name goes in the Content-Disposition header as Express writes it (RFC 6266): a name with accents or
  * another script is percent-encoded in a filename* parameter, next to an ASCII fallback (RFC 5987).
  * The bytes are streamed: each chunk is read once the client took the previous one, so that a download only
  * holds one chunk in memory. Content-Length lets the client detect a download stopped halfway.
+ * A download lasts AppConfig.download_timeout at most: a client reading its bytes too slowly is cut off,
+ * instead of holding a place of the downloads for as long as it likes.
  * @param req The request object: a HEAD request only gets the headers.
  * @param res The response object.
- * @param content The vault or the revision, with its bytes to read.
+ * @param content The vault, with its bytes to read.
  */
 async function sendVaultContent(req: Request, res: Response, content: VaultContentStream): Promise<void> {
     res.status(200).attachment(content.name).set({
@@ -271,13 +215,14 @@ async function sendVaultContent(req: Request, res: Response, content: VaultConte
     }
 
     /* Bytes, not objects: the stream reads a new chunk only once the previous one was taken by the client */
-    await pipeline(Readable.from(content.chunks, { objectMode: false }), res);
+    const chunks = Readable.from(content.chunks, { objectMode: false });
+    await pipeline(chunks, res, { signal: AbortSignal.timeout(AppConfig.download_timeout) });
 }
 
 /**
  * Handle an error of a content route. Before the bytes are sent, the error middleware answers it as usual.
  * Once they are sent, the answer cannot change any more: the stream already closed the connection, and the
- * client sees an incomplete download (vault changed meanwhile, client gone...).
+ * client sees an incomplete download (vault changed meanwhile, client gone or too slow...).
  * @param res The response object.
  * @param next The next middleware function.
  * @param error The error thrown while reading or sending the bytes.

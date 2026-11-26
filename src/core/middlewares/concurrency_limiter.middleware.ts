@@ -3,15 +3,16 @@ import AppConfig from "../../config/AppConfig";
 
 
 
-/* Seconds after which a refused client may try again: a request of the content routes lasts well under a second */
+/* Seconds after which a refused client may try again: a request of the content routes usually lasts under a second */
 const RETRY_AFTER_SECONDS = "1";
 
 
 
 /**
  * Builds a middleware limiting the number of requests handled at the same time by the routes it protects.
- * The content routes hold the bytes of a vault in memory (up to 32 MiB each): without a cap, a few concurrent
- * uploads would exhaust the memory of the container. The counter lives in the process: each instance of the API has its own.
+ * The content routes hold bytes of a vault in memory (the whole vault, up to 32 MiB, for an upload): without a cap,
+ * a few concurrent uploads would exhaust the memory of the container. The counter lives in the process: each
+ * instance of the API has its own.
  * @param maxConcurrentRequests The number of requests handled at the same time, beyond which the others are refused
  * @returns Express middleware answering 503 with a Retry-After header while the maximum is reached
  */
@@ -34,7 +35,7 @@ export const buildConcurrencyLimiter = (maxConcurrentRequests: number): RequestH
 /**
  * Builds a middleware limiting the number of requests of a single user handled at the same time by the routes it
  * protects. It completes the global limit: without it, a single user could hold every place of the global limiter
- * with slow uploads, and every other user would only get 503 answers. The user is the one given by the authorization
+ * with slow requests, and every other user would only get 503 answers. The user is the one given by the authorization
  * middleware, which runs before: every request carries one.
  * @param maxConcurrentRequestsPerUser The number of requests of one user handled at the same time
  * @returns Express middleware answering 429 with a Retry-After header while the user is at the maximum
@@ -96,17 +97,27 @@ function releaseOnce(res: Response, release: () => void) {
 
 
 /**
- * Concurrency limiter of the content routes, shared by all of them: they are the ones holding the bytes of a vault in memory.
+ * Concurrency limiter of the downloads (GET /vaults/:id/content). A download only holds one chunk of a vault
+ * in memory: the downloads have many places, and never wait for the uploads, which have their own.
  *
- * @module middlewares/contentConcurrencyLimiter
+ * @module middlewares/downloadConcurrencyLimiter
  */
-export const contentConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_concurrent_content_requests);
+export const downloadConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_concurrent_downloads);
 
 
 /**
- * Concurrency limiter of the uploads (POST /vaults, PUT /vaults/:id/content), placed after the one of the content
- * routes. A download only holds one chunk of a vault in memory, while an upload holds the whole vault two or three
- * times (the body, then the query sending it to the database): the uploads are the ones that fill the memory.
+ * Concurrency limiter of the downloads for each user, placed before the global one: a user at the maximum
+ * never takes a place of the other users.
+ *
+ * @module middlewares/userDownloadConcurrencyLimiter
+ */
+export const userDownloadConcurrencyLimiter = buildUserConcurrencyLimiter(AppConfig.max_concurrent_downloads_per_user);
+
+
+/**
+ * Concurrency limiter of the uploads (POST /vaults, PUT /vaults/:id/content). An upload holds the whole vault
+ * two or three times in memory (the body, then the query sending it to the database): the uploads are the ones
+ * that fill the memory, so they have few places.
  *
  * @module middlewares/uploadConcurrencyLimiter
  */
@@ -114,9 +125,9 @@ export const uploadConcurrencyLimiter = buildConcurrencyLimiter(AppConfig.max_co
 
 
 /**
- * Concurrency limiter of the content routes for each user, placed before the global one: a user at the maximum
- * never takes a place of the other users.
+ * Concurrency limiter of the uploads for each user, placed before the global one: a user at the maximum
+ * never takes a place of the other users. The uploads have few places: a single user must not hold them all.
  *
- * @module middlewares/userContentConcurrencyLimiter
+ * @module middlewares/userUploadConcurrencyLimiter
  */
-export const userContentConcurrencyLimiter = buildUserConcurrencyLimiter(AppConfig.max_concurrent_content_requests_per_user);
+export const userUploadConcurrencyLimiter = buildUserConcurrencyLimiter(AppConfig.max_concurrent_uploads_per_user);

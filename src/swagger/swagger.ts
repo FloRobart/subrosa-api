@@ -45,6 +45,9 @@
  *         error:
  *           type: string
  *           example: "Too many requests in progress, please try again later."
+ *     error507:
+ *       type: string
+ *       example: "The vaults of a user cannot weigh more than 128 MiB in total"
  */
 
 /* Security Schemes */

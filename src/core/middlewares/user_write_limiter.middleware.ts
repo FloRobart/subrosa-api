@@ -6,8 +6,8 @@ import AppConfig from "../../config/AppConfig";
 
 /**
  * Builds a rate limiter middleware limiting the number of vault uploads of a single user, whatever the IP
- * addresses they come from. It completes the limiter per IP address: an upload weighs up to 32 MiB and
- * archives a revision, so these are the heaviest requests of the API.
+ * addresses they come from. It completes the limiter per IP address: an upload weighs up to 32 MiB, held
+ * in memory then written in the database, so these are the heaviest requests of the API.
  * The user is the one given by the authorization middleware, which runs before: every request carries one.
  * @param limit The number of uploads allowed per user in the window
  * @param windowMs The length of the window, in milliseconds

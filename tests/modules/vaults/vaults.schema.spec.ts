@@ -1,15 +1,15 @@
 import { ZodError } from 'zod';
-import { POSTGRESQL_INTEGER_MAX, VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsRevisionsIdSchema, VaultsSchema, VaultsUpdateBodySchema } from '../../../src/modules/vaults/vaults.schema';
+import { POSTGRESQL_INTEGER_MAX, VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsSchema, VaultsUpdateBodySchema } from '../../../src/modules/vaults/vaults.schema';
 
 
 
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 
-/* Texts that Number() would read as a number, but that are not the decimal digits of an id */
+/* Texts that Number() would read as a number, but that are not the decimal digits of a version */
 const NOT_DECIMAL_INTEGERS = ['0x10', '1e2', '1.5', ' 3', '3 ', '+3', '0b11', 'Infinity'];
 
-/* Ids too big for an INTEGER column of PostgreSQL */
+/* Versions too big for an INTEGER column of PostgreSQL */
 const TOO_BIG_INTEGERS = [String(POSTGRESQL_INTEGER_MAX + 1), '99999999999', '12345678901234567890'];
 
 
@@ -140,6 +140,42 @@ describe('Vaults schemas tests', () => {
         });
 
 
+        it('Refuses the characters that Unicode counts as letters or accents although they draw nothing', () => {
+            const invisibleCharacters = [
+                '\u3164',     /* Hangul filler */
+                '\uFFA0',     /* Halfwidth Hangul filler */
+                '\u115F',     /* Hangul choseong filler */
+                '\u1160',     /* Hangul jungseong filler */
+                '\u034F',     /* Combining grapheme joiner */
+                '\u17B4',     /* Khmer vowel inherent AQ */
+                '\u17B5',     /* Khmer vowel inherent AA */
+                '\u180B',     /* Mongolian free variation selector one */
+                '\u180D',     /* Mongolian free variation selector three */
+                '\u180F',     /* Mongolian free variation selector four */
+                '\uFE00',     /* Variation selector 1 */
+                '\uFE0F',     /* Variation selector 16 */
+                '\u{E0100}',  /* Variation selector 17 */
+                '\u{E01EF}',  /* Variation selector 256 */
+                '\u{16FE4}',  /* Khitan small script filler */
+            ];
+
+            for (const character of invisibleCharacters) {
+                /* Alone, where the name would look empty, and inside a name, where two names would look the same */
+                for (const name of [`${character}.kdbx`, `vault${character}.kdbx`, `va${character}ult.kdbx`]) {
+                    expect(() => VaultsUpdateBodySchema.parse({ name })).toThrow(ZodError);
+                    expect(() => VaultsInsertHeadersSchema.parse({ 'x-vault-name': Buffer.from(name, 'utf8').toString('latin1') })).toThrow(ZodError);
+                }
+            }
+        });
+
+
+        it('Still accepts the visible letters and accents of the scripts the invisible characters belong to', () => {
+            for (const name of ['비밀번호.kdbx', 'សោ.kdbx', 'ᠨᠢᠭᠤᠴᠠ.kdbx', '葛飾.kdbx', 'ｶﾞｷﾞ.kdbx']) {
+                expect(VaultsUpdateBodySchema.parse({ name }).name).toBe(name.normalize('NFC'));
+            }
+        });
+
+
         it('Refuses a name that a file system would hide, change or refuse', () => {
             const unsafeFileNames = [
                 '.hidden.kdbx',
@@ -184,32 +220,6 @@ describe('Vaults schemas tests', () => {
             }
         });
 
-
-        it('Converts the id of a revision to a positive integer, up to the largest one of the database', () => {
-            expect(VaultsRevisionsIdSchema.parse({ id: VAULT_ID, revisionId: '12' })).toEqual({ id: VAULT_ID, revisionId: 12 });
-            expect(VaultsRevisionsIdSchema.parse({ id: VAULT_ID, revisionId: String(POSTGRESQL_INTEGER_MAX) })).toEqual({ id: VAULT_ID, revisionId: POSTGRESQL_INTEGER_MAX });
-        });
-
-
-        it('Refuses an id of revision that is not a positive integer', () => {
-            for (const revisionId of ['0', '-1', 'abc', '', undefined]) {
-                expect(() => VaultsRevisionsIdSchema.parse({ id: VAULT_ID, revisionId })).toThrow(ZodError);
-            }
-        });
-
-
-        it('Refuses an id of revision that is not written with decimal digits only', () => {
-            for (const revisionId of NOT_DECIMAL_INTEGERS) {
-                expect(() => VaultsRevisionsIdSchema.parse({ id: VAULT_ID, revisionId })).toThrow(ZodError);
-            }
-        });
-
-
-        it('Refuses an id of revision too big for the database', () => {
-            for (const revisionId of TOO_BIG_INTEGERS) {
-                expect(() => VaultsRevisionsIdSchema.parse({ id: VAULT_ID, revisionId })).toThrow(ZodError);
-            }
-        });
     });
 
 
@@ -253,24 +263,29 @@ describe('Vaults schemas tests', () => {
             size_bytes: 12345,
             content_sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
             version: 3,
-            deleted_at: null,
             created_at: new Date('2026-11-09T15:30:12.000Z'),
             updated_at: new Date('2026-11-09T16:00:00.000Z'),
         };
 
 
-        it('Carries the date of deletion of a vault, or null for a vault that is not deleted', () => {
-            const deletedAt = new Date('2026-11-10T10:00:00.000Z');
-
-            expect(VaultsSchema.parse(vault).deleted_at).toBeNull();
-            expect(VaultsSchema.parse({ ...vault, deleted_at: deletedAt }).deleted_at).toEqual(deletedAt);
+        it('Accepts the metadata of a vault, as the database returns them', () => {
+            expect(VaultsSchema.parse(vault)).toEqual(vault);
         });
 
 
-        it('Refuses a vault without the date of deletion', () => {
-            const { deleted_at, ...vaultWithoutDeletedAt } = vault;
+        it('Accepts a name stored under an older rule, that no vault can take any more', () => {
+            /* A Hangul filler draws nothing: the allow list of the names refuses it since it was tightened */
+            const nameStoredBefore = '\u3164.kdbx';
 
-            expect(() => VaultsSchema.parse(vaultWithoutDeletedAt)).toThrow(ZodError);
+            expect(() => VaultsUpdateBodySchema.parse({ name: nameStoredBefore })).toThrow(ZodError);
+            expect(VaultsSchema.parse({ ...vault, name: nameStoredBefore }).name).toBe(nameStoredBefore);
+        });
+
+
+        it('Carries no date of deletion: a deleted vault does not exist any more', () => {
+            const parsedVault = VaultsSchema.parse({ ...vault, deleted_at: null });
+
+            expect(parsedVault).not.toHaveProperty('deleted_at');
         });
     });
 });

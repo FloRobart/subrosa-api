@@ -121,15 +121,6 @@ describe('AppConfig database tests', () => {
         expect(appConfig.db_connection_timeout).toBe(2 * 1000);
         expect(appConfig.db_idle_timeout).toBe(60 * 1000);
     });
-
-
-    it('Keeps a deleted vault 30 days unless the environment says otherwise', () => {
-        delete process.env.VAULT_RETENTION_DAYS;
-        expect(loadAppConfig().vault_retention_days).toBe(30);
-
-        process.env.VAULT_RETENTION_DAYS = '7';
-        expect(loadAppConfig().vault_retention_days).toBe(7);
-    });
 });
 
 
@@ -177,6 +168,15 @@ describe('AppConfig environment tests', () => {
 describe('AppConfig limits tests', () => {
     const originalEnvironment = process.env;
 
+    /* Variables of the limits, removed to read their default values whatever the environment of the developer */
+    const LIMIT_VARIABLES = [
+        'USER_WRITE_LIMIT', 'USER_WRITE_LIMIT_WINDOW',
+        'MAX_CONCURRENT_DOWNLOADS', 'MAX_CONCURRENT_DOWNLOADS_PER_USER',
+        'MAX_CONCURRENT_UPLOADS', 'MAX_CONCURRENT_UPLOADS_PER_USER',
+        'MAX_ACCOUNT_STORAGE_MEBIBYTES',
+        'REQUEST_TIMEOUT', 'DOWNLOAD_TIMEOUT', 'SHUTDOWN_TIMEOUT',
+    ];
+
 
     beforeEach(() => {
         process.env = { ...originalEnvironment };
@@ -193,32 +193,62 @@ describe('AppConfig limits tests', () => {
 
 
     it('Uses the default limits when the variables are not set', () => {
-        delete process.env.USER_WRITE_LIMIT;
-        delete process.env.USER_WRITE_LIMIT_WINDOW;
-        delete process.env.MAX_CONCURRENT_CONTENT_REQUESTS;
-        delete process.env.MAX_CONCURRENT_UPLOADS;
+        for (const name of LIMIT_VARIABLES) {
+            delete process.env[name];
+        }
 
         const appConfig = loadAppConfig();
 
         expect(appConfig.user_write_limit).toBe(60);
         expect(appConfig.user_write_limit_window).toBe(10 * 60 * 1000);
-        expect(appConfig.max_concurrent_content_requests).toBe(4);
+        expect(appConfig.max_concurrent_downloads).toBe(16);
+        expect(appConfig.max_concurrent_downloads_per_user).toBe(2);
         expect(appConfig.max_concurrent_uploads).toBe(2);
+        expect(appConfig.max_concurrent_uploads_per_user).toBe(1);
+        expect(appConfig.max_account_storage_bytes).toBe(128 * 1024 * 1024);
+        expect(appConfig.request_timeout).toBe(60 * 1000);
+        expect(appConfig.download_timeout).toBe(5 * 60 * 1000);
+        expect(appConfig.shutdown_timeout).toBe(25 * 1000);
     });
 
 
     it('Reads the limits from the environment', () => {
         process.env.USER_WRITE_LIMIT = '5';
         process.env.USER_WRITE_LIMIT_WINDOW = '1min';
-        process.env.MAX_CONCURRENT_CONTENT_REQUESTS = '2';
-        process.env.MAX_CONCURRENT_UPLOADS = '1';
+        process.env.MAX_CONCURRENT_DOWNLOADS = '8';
+        process.env.MAX_CONCURRENT_DOWNLOADS_PER_USER = '4';
+        process.env.MAX_CONCURRENT_UPLOADS = '3';
+        process.env.MAX_CONCURRENT_UPLOADS_PER_USER = '2';
+        process.env.MAX_ACCOUNT_STORAGE_MEBIBYTES = '64';
+        process.env.REQUEST_TIMEOUT = '30s';
+        process.env.DOWNLOAD_TIMEOUT = '1min';
+        process.env.SHUTDOWN_TIMEOUT = '10s';
 
         const appConfig = loadAppConfig();
 
         expect(appConfig.user_write_limit).toBe(5);
         expect(appConfig.user_write_limit_window).toBe(60 * 1000);
-        expect(appConfig.max_concurrent_content_requests).toBe(2);
-        expect(appConfig.max_concurrent_uploads).toBe(1);
+        expect(appConfig.max_concurrent_downloads).toBe(8);
+        expect(appConfig.max_concurrent_downloads_per_user).toBe(4);
+        expect(appConfig.max_concurrent_uploads).toBe(3);
+        expect(appConfig.max_concurrent_uploads_per_user).toBe(2);
+        expect(appConfig.max_account_storage_bytes).toBe(64 * 1024 * 1024);
+        expect(appConfig.request_timeout).toBe(30 * 1000);
+        expect(appConfig.download_timeout).toBe(60 * 1000);
+        expect(appConfig.shutdown_timeout).toBe(10 * 1000);
+    });
+
+
+    it('Keeps the default limit when a variable is not a positive number: a limit of zero would refuse every request', () => {
+        process.env.MAX_CONCURRENT_UPLOADS = '0';
+        process.env.MAX_CONCURRENT_DOWNLOADS = '-3';
+        process.env.MAX_ACCOUNT_STORAGE_MEBIBYTES = 'unlimited';
+
+        const appConfig = loadAppConfig();
+
+        expect(appConfig.max_concurrent_uploads).toBe(2);
+        expect(appConfig.max_concurrent_downloads).toBe(16);
+        expect(appConfig.max_account_storage_bytes).toBe(128 * 1024 * 1024);
     });
 });
 

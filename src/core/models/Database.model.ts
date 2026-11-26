@@ -94,14 +94,17 @@ export abstract class ADatabase implements IDatabase {
      * @throws AppError if the database is not connected or if a query fails, once the transaction is rolled back
      * @example
      * const vault = await Database.transaction(async (execute) => {
-     *     await execute({ text: 'INSERT INTO vault_revisions (...) VALUES (...)', values: [...] });
+     *     await execute({ text: 'SELECT pg_advisory_xact_lock(...)', values: [...] });
      *     const rows = await execute({ text: 'UPDATE vaults SET ... RETURNING *', values: [...] });
      *     return rows[0];
      * });
      */
     static async transaction<T>(queries: (execute: QueryExecutor) => Promise<T>): Promise<T> {
         if (!this.pool) throw new AppError('Database not connected');
-        const client = await this.pool.connect().catch(() => { throw new AppError('Database connection failed'); });
+        const client = await this.pool.connect().catch((error: unknown) => {
+            logDatabaseError("connection of a transaction", error);
+            throw new AppError('Database connection failed');
+        });
 
         try {
             await client.query('BEGIN');
@@ -142,7 +145,7 @@ async function executeOn<T>(connection: pg.Pool | pg.PoolClient, query: Query): 
 /**
  * Converts an error of the database into an AppError, whose message can be sent to the client.
  * A unique violation comes from a value sent by the client, which can fix it. Any other error is
- * unexpected: its message could reveal how the database works.
+ * unexpected: its message could reveal how the database works, so it only goes to the logs.
  * @param error Error thrown by the driver or by a query
  * @returns The AppError to throw
  */
@@ -150,7 +153,22 @@ function toAppError(error: unknown): AppError {
     if (error instanceof AppError) return error;
     if ((error as { code?: unknown } | null)?.code === UNIQUE_VIOLATION_CODE) return new UniqueViolationError();
 
+    logDatabaseError("query", error);
     return new AppError("Database unknown error");
+}
+
+/**
+ * Logs the cause of an error of the database, before the error is replaced by a message a client may read:
+ * a timeout, a missing privilege and a wrong password would otherwise all leave the same line in the logs.
+ * Only the code and the message of the error are logged. Its other fields (the detail of PostgreSQL, the
+ * query, its parameters) may hold values sent by a client, and never reach the logs.
+ * @param operation What the API was asking the database
+ * @param error Error thrown by the driver or by a query
+ */
+function logDatabaseError(operation: string, error: unknown): void {
+    const { code, message } = (error ?? {}) as { code?: unknown, message?: unknown };
+
+    logger.error(`DATABASE ERROR (${operation}) :`, `[${code ?? "no code"}]`, message ?? error);
 }
 
 
@@ -193,12 +211,13 @@ export class Database extends ADatabase {
             });
 
             /* Without this listener, an idle connection broken by the database would stop the whole server */
-            pool.on('error', (error: Error) => logger.error('DATABASE ERROR :', error));
+            pool.on('error', (error: Error) => logDatabaseError("idle connection", error));
 
             /* The pool only connects at the first query: this one keeps the server from starting without its database */
             await pool.query('SELECT 1');
             Database.pool = pool;
         } catch (error) {
+            logDatabaseError("connection", error);
             throw new AppError('Database connection failed');
         }
     }
@@ -214,14 +233,8 @@ export class Database extends ADatabase {
             await Database.pool.end();
             Database.pool = null;
         } catch (error) {
+            logDatabaseError("disconnection", error);
             throw new AppError('Database disconnection failed');
         }
     }
 }
-
-
-/**
- * Executor running a query on the pool, outside any transaction.
- * For the functions of a repository that run either in a transaction (given its executor) or alone.
- */
-export const poolExecutor: QueryExecutor = (query) => Database.execute(query);

@@ -2,7 +2,8 @@ import axios from 'axios';
 import { Express } from 'express';
 import { once } from 'node:events';
 import { Server } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { AddressInfo, connect, Socket } from 'node:net';
+import AppConfig from '../src/config/AppConfig';
 import { Database } from '../src/core/models/Database.model';
 
 
@@ -60,7 +61,7 @@ const USER_FROM_AUTHENTICATION_SERVER = {
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const OTHER_VAULT_ID = '9f8e7d6c-5b4a-4321-8765-0e1f2a3b4c5d';
 /* An envelope sealed by the application: its magic bytes, its version, then 60 opaque bytes */
-const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01, ...new Array(60).fill(0x5A)]);
+const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x02, ...new Array(60).fill(0x5A)]);
 const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 /* A vault of the user, as the database returns it */
@@ -71,7 +72,6 @@ const STORED_VAULT = {
     size_bytes: VAULT_CONTENT.length,
     content_sha256: VAULT_CONTENT_SHA256,
     version: 3,
-    deleted_at: null,
     created_at: new Date('2026-11-09T15:30:12.000Z'),
     updated_at: new Date('2026-11-09T16:00:00.000Z'),
     content: VAULT_CONTENT,
@@ -225,7 +225,7 @@ describe('Application tests', () => {
 
         it('Creates a vault with the name of the header read as UTF-8', async () => {
             const name = 'Mes clés.kdbx';
-            executeMock.mockImplementation(async ({ text }) => text.startsWith('SELECT COUNT') ? [{ vaults_count: '0' }] : [{ ...STORED_VAULT, name }]);
+            executeMock.mockImplementation(answerLikeTheDatabase({ ...STORED_VAULT, name }));
 
             /* The client sends the bytes of the name in UTF-8, which Node reads as Latin-1 */
             const headerAsNodeReadsIt = Buffer.from(name, 'utf8').toString('latin1');
@@ -282,7 +282,114 @@ describe('Application tests', () => {
 
             expect(response.status).toBe(200);
             expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('DELETE FROM vaults WHERE user_id = $1'), values: [USER_FROM_AUTHENTICATION_SERVER.id] });
-            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('SET deleted_at') }));
+        });
+    });
+
+
+    /*=====================================*/
+    /* RESTORATION AND REVISIONS, REMOVED  */
+    /*=====================================*/
+    describe('Restoration and revisions', () => {
+        it('Deletes a vault for good: its row is deleted, nothing marks it as deleted', async () => {
+            const response = await request(`${url}/vaults/${VAULT_ID}`, {}, 'DELETE');
+
+            expect(response.status).toBe(200);
+            expect(JSON.parse(response.body)).not.toHaveProperty('deleted_at');
+            expect(executeMock).toHaveBeenCalledWith({ text: expect.stringContaining('DELETE FROM vaults WHERE id = $1 AND user_id = $2'), values: [VAULT_ID, USER_FROM_AUTHENTICATION_SERVER.id] });
+        });
+
+
+        it('Has no route to restore a vault nor to read its previous bytes any more', async () => {
+            const restored = await request(`${url}/vaults/${VAULT_ID}/restore`, {}, 'POST');
+            const revisions = await request(`${url}/vaults/${VAULT_ID}/revisions`);
+            const revisionContent = await request(`${url}/vaults/${VAULT_ID}/revisions/1/content`);
+
+            expect([restored.status, revisions.status, revisionContent.status]).toEqual([404, 404, 404]);
+            expect(executeMock).not.toHaveBeenCalled();
+        });
+    });
+
+
+    /*===============*/
+    /* STORAGE LIMIT */
+    /*===============*/
+    describe('Storage limit', () => {
+        it('Refuses with 507 a new vault that would make the vaults of the user weigh more than the limit', async () => {
+            executeMock.mockImplementation(answerLikeTheDatabase(STORED_VAULT, AppConfig.max_account_storage_bytes));
+
+            const response = await request(`${url}/vaults`, { 'x-vault-name': 'other.kdbx', 'content-type': 'application/octet-stream' }, 'POST', VAULT_CONTENT);
+
+            expect(response.status).toBe(507);
+            expect(JSON.parse(response.body)).toBe('The vaults of a user cannot weigh more than 128 MiB in total');
+            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('INSERT INTO vaults') }));
+        });
+
+
+        it('Refuses with 507 new bytes of a vault that would break the limit, and keeps the current ones', async () => {
+            const largerContent = Buffer.concat([VAULT_CONTENT, Buffer.alloc(16)]);
+            executeMock.mockImplementation(answerLikeTheDatabase(STORED_VAULT, AppConfig.max_account_storage_bytes));
+
+            const response = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': '"3"', 'content-type': 'application/octet-stream' }, 'PUT', largerContent);
+
+            expect(response.status).toBe(507);
+            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('UPDATE vaults SET content') }));
+        });
+    });
+
+
+    /*========*/
+    /* HEALTH */
+    /*========*/
+    describe('Health', () => {
+        it('Tells that the API and its database answer, without any authentication', async () => {
+            const response = await request(`${url}/health`, { authorization: undefined });
+
+            expect(response.status).toBe(200);
+            expect(JSON.parse(response.body)).toEqual({ status: 'ok' });
+            expect(executeMock).toHaveBeenCalledWith({ text: 'SELECT 1;', values: [] });
+            expect(axiosGetMock).not.toHaveBeenCalled();
+        });
+
+
+        it('Answers 503 when the database does not answer, while the liveness check still answers 200', async () => {
+            executeMock.mockRejectedValue(new Error('connection refused'));
+
+            const health = await request(`${url}/health`, { authorization: undefined });
+            const liveness = await request(`${url}/`, { authorization: undefined });
+
+            expect(health.status).toBe(503);
+            expect(JSON.parse(health.body)).toBe('Service unavailable: the database does not answer');
+            expect(liveness.status).toBe(200);
+        });
+    });
+
+
+    /*==================*/
+    /* PLACES OF A USER */
+    /*==================*/
+    describe('Places of the uploads and of the downloads', () => {
+        it('Keeps a slow upload from taking a second upload of its user, but not from downloading', async () => {
+            const slowUpload = await startSlowUpload(server);
+
+            const secondUpload = await request(`${url}/vaults`, { 'x-vault-name': 'other.kdbx', 'content-type': 'application/octet-stream' }, 'POST', VAULT_CONTENT);
+            const download = await request(`${url}/vaults/${VAULT_ID}/content`);
+            slowUpload.destroy();
+            await once(slowUpload, 'close');
+
+            expect(secondUpload.status).toBe(429);
+            expect(secondUpload.headers.get('retry-after')).toBe('1');
+            expect(download.status).toBe(200);
+        });
+
+
+        it('Gives the place of an upload back once its client left', async () => {
+            const slowUpload = await startSlowUpload(server);
+            slowUpload.destroy();
+            await once(slowUpload, 'close');
+
+            const response = await retryWhileBusy(() => request(`${url}/vaults`, { 'x-vault-name': 'other.kdbx', 'content-type': 'application/octet-stream' }, 'POST', VAULT_CONTENT));
+
+            expect(response.status).toBe(201);
         });
     });
 
@@ -307,18 +414,65 @@ describe('Application tests', () => {
 /*=========*/
 /**
  * Builds an answer to the queries like a database holding a single vault: the requested chunk of its bytes for
- * the queries of a download, its row for the other ones.
+ * the queries of a download, the number and the weight of the vaults of the user for the limits, its row for
+ * the other ones.
  * @param vault The vault held by the database, with its bytes
+ * @param storedBytes The bytes the vaults of the user weigh in total: the ones of the vault unless given
  * @returns The function answering a query
  */
-function answerLikeTheDatabase(vault: typeof STORED_VAULT): (query: { text: string, values?: unknown[] }) => Promise<object[]> {
+function answerLikeTheDatabase(vault: typeof STORED_VAULT, storedBytes: number = vault.size_bytes): (query: { text: string, values?: unknown[] }) => Promise<object[]> {
     return async ({ text, values }) => {
+        if (text.includes('COUNT(*)')) return [{ vaults_count: '1' }];
+        if (text.includes('SUM(size_bytes)')) return [{ total_size_bytes: String(storedBytes) }];
         if (!text.includes('substring(')) return [vault];
 
         /* The position given to substring() counts from 1 */
         const [, , , position, length] = values as number[];
         return [{ chunk: vault.content.subarray(position - 1, position - 1 + length) }];
     };
+}
+
+/**
+ * Starts the upload of a vault whose body never comes: the headers announce more bytes than the client sends.
+ * The upload holds its places until its connection is closed.
+ * @param server The server of the application
+ * @returns The connection of the upload, once the application answered that it waits for the body
+ */
+async function startSlowUpload(server: Server): Promise<Socket> {
+    const socket = connect((server.address() as AddressInfo).port, '127.0.0.1');
+    await once(socket, 'connect');
+
+    /* "Expect: 100-continue" makes Node answer as soon as it read the headers, when it gives the request to the
+       application: the upload takes its places before any request sent afterwards on another connection */
+    socket.write([
+        'POST /vaults HTTP/1.1',
+        'Host: 127.0.0.1',
+        `Authorization: ${VALID_AUTHORIZATION_HEADER}`,
+        `X-Test-Limiter-Key: slow-upload-${requestsCount++}`,
+        'X-Vault-Name: slow.kdbx',
+        'Content-Type: application/octet-stream',
+        'Content-Length: 1048576',
+        'Expect: 100-continue',
+        '',
+        '',
+    ].join('\r\n'));
+    await once(socket, 'data');
+
+    return socket;
+}
+
+/**
+ * Sends a request again while the application answers that the user already has a request in progress:
+ * the place of a closed connection is freed a moment after the client saw it closed.
+ * @param send The function sending the request
+ * @returns The first response that is not a refusal of the limiter
+ */
+async function retryWhileBusy(send: () => Promise<HttpResponse>): Promise<HttpResponse> {
+    const response = await send();
+    if (response.status !== 429) return response;
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return retryWhileBusy(send);
 }
 
 /* Each request gets its own key for the rate limiter of the tests, unless a test gives one */

@@ -45,7 +45,7 @@ function refuseDisconnectedUser(user: UserSafe): void {
 
 /**
  * Refuses a user whose email address was never verified: anybody could create such accounts in numbers, and each
- * one can store hundreds of megabytes of vaults and revisions. The answer is a 401, like for a disconnected user.
+ * one can store its quota of vaults (128 MiB by default). The answer is a 401, like for a disconnected user.
  * @param user The user the authentication server answered
  * @throws AppError with status 401 if the email address of the user is not verified
  */

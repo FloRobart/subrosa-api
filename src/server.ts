@@ -1,8 +1,8 @@
-import http from 'http';
 import app from './app';
 import { Database } from './core/models/Database.model';
 import AppConfig from './config/AppConfig';
-import { startPurgeDeletedVaultsJob } from './core/cron/purge_deleted_vaults.job';
+import { registerGracefulShutdown } from './core/utils/graceful_shutdown';
+import { createHttpServer } from './core/utils/http_server';
 import * as logger from './core/utils/logger';
 
 
@@ -11,12 +11,13 @@ import * as logger from './core/utils/logger';
     /*========================*/
     /* Connection to Database */
     /*========================*/
+    const database = new Database(AppConfig.db_uri, {
+        statementTimeout: AppConfig.db_statement_timeout,
+        connectionTimeout: AppConfig.db_connection_timeout,
+        idleTimeout: AppConfig.db_idle_timeout,
+    });
+
     try {
-        const database = new Database(AppConfig.db_uri, {
-            statementTimeout: AppConfig.db_statement_timeout,
-            connectionTimeout: AppConfig.db_connection_timeout,
-            idleTimeout: AppConfig.db_idle_timeout,
-        });
         await database.connect();
         logger.success("Connected to database successfully");
     } catch (error) {
@@ -28,7 +29,7 @@ import * as logger from './core/utils/logger';
     /*==================*/
     /* Server listening */
     /*==================*/
-    const server = http.createServer(app);
+    const server = createHttpServer(app);
 
     server.listen(AppConfig.app_port, AppConfig.host_name, () => {
         logger.success("Server running at PORT :", AppConfig.app_port, "!");
@@ -43,8 +44,8 @@ import * as logger from './core/utils/logger';
     });
 
 
-    /*===========*/
-    /* Cron jobs */
-    /*===========*/
-    startPurgeDeletedVaultsJob();
+    /*==========*/
+    /* Shutdown */
+    /*==========*/
+    registerGracefulShutdown(server, database);
 })();

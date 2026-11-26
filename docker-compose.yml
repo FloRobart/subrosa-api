@@ -8,6 +8,10 @@ services:
     # Forwards stop signals to Node and reaps zombie processes, which Node does not do as PID 1
     init: true
 
+    # On SIGTERM, the API stops accepting requests and lets the ones in progress finish during SHUTDOWN_TIMEOUT
+    # (25 seconds by default, see .env.example). Docker must wait longer than that before killing the container
+    stop_grace_period: 30s
+
     env_file: .env
     environment:
       # Forced so that a wrong value in .env cannot disable the production behaviours (trust proxy, HSTS)
@@ -43,7 +47,8 @@ services:
     # Resource limits, to contain a denial of service or a memory leak.
     # A download only holds a chunk of 1 MiB at a time, while an upload holds its vault (up to 32 MiB) two or three
     # times: about 110 MiB each. The limit leaves room for the MAX_CONCURRENT_UPLOADS uploads handled at once
-    # (2 by default, see .env.example), the downloads and Node itself. Raise both together.
+    # (2 by default, see .env.example), the MAX_CONCURRENT_DOWNLOADS downloads (16 by default) and Node itself.
+    # Raise the limit and the uploads together.
     pids_limit: 100
     mem_limit: 512m
     memswap_limit: 512m
@@ -60,13 +65,14 @@ services:
         max-size: 10m
         max-file: "3"
 
-    # Written in JavaScript because the image contains neither a shell nor wget
+    # Written in JavaScript because the image contains neither a shell nor wget.
+    # /health also asks the database: the container is unhealthy while the API cannot reach it
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:80/', { signal: AbortSignal.timeout(4000) }).then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1));"
+        - "fetch('http://127.0.0.1:80/health', { signal: AbortSignal.timeout(4000) }).then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1));"
       interval: 30s
       timeout: 5s
       retries: 3

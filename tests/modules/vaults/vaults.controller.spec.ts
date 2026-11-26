@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
+import AppConfig from '../../../src/config/AppConfig';
 import { AppError } from '../../../src/core/models/AppError.model';
 import * as VaultsController from '../../../src/modules/vaults/vaults.controller';
 import * as VaultsService from '../../../src/modules/vaults/vaults.service';
@@ -12,7 +13,6 @@ jest.mock('../../../src/modules/vaults/vaults.service', () => ({
     insertVault: jest.fn(),
     updateVault: jest.fn(),
     updateVaultContent: jest.fn(),
-    restoreVault: jest.fn(),
     deleteVault: jest.fn(),
     deleteVaults: jest.fn(),
 }));
@@ -22,7 +22,6 @@ jest.mock('../../../src/core/utils/logger');
 
 const selectVaultContentMock = VaultsService.selectVaultContent as jest.Mock;
 const updateVaultContentMock = VaultsService.updateVaultContent as jest.Mock;
-const restoreVaultMock = VaultsService.restoreVault as jest.Mock;
 const deleteVaultsMock = VaultsService.deleteVaults as jest.Mock;
 
 /* User given by the authorization middleware, from the token */
@@ -34,7 +33,7 @@ const OTHER_USER_ID = 999;
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 /* An envelope sealed by the application: its magic bytes, its version, then 60 opaque bytes */
-const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01, ...new Array(60).fill(0x5A)]);
+const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x02, ...new Array(60).fill(0x5A)]);
 const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 
@@ -43,6 +42,11 @@ const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca4
  * Vaults controller tests: the user of a vault always comes from the token, and the bytes travel with their headers.
  */
 describe('Vaults controller tests', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+
     it('Creates the vault for the authenticated user, with the name of the header and the bytes of the body', async () => {
         const request = buildRequest({ headers: { 'x-vault-name': VAULT_NAME }, content: VAULT_CONTENT });
 
@@ -163,16 +167,16 @@ describe('Vaults controller tests', () => {
     });
 
 
-    it('Restores the deleted vault of the authenticated user', async () => {
-        const restoredVault = { id: VAULT_ID, deleted_at: null };
-        restoreVaultMock.mockResolvedValue(restoredVault);
-        const response = buildResponse();
+    it('Cuts off a download whose client does not take the bytes within the download timeout', async () => {
+        jest.replaceProperty(AppConfig, 'download_timeout', 50);
+        selectVaultContentMock.mockResolvedValue(buildContentStream([VAULT_CONTENT.subarray(0, 20), VAULT_CONTENT.subarray(20)]));
+        const response = buildStalledResponse();
+        const next = jest.fn();
 
-        await VaultsController.restoreVault(buildRequest({ params: { id: VAULT_ID } }), response, jest.fn());
+        await VaultsController.selectVaultContent(buildRequest({ params: { id: VAULT_ID } }), response, next);
 
-        expect(VaultsService.restoreVault).toHaveBeenCalledWith(AUTHENTICATED_USER.id, VAULT_ID);
-        expect(response.status).toHaveBeenCalledWith(200);
-        expect(response.json).toHaveBeenCalledWith(restoredVault);
+        expect(response.destroyed).toBe(true);
+        expect(next).not.toHaveBeenCalled();
     });
 });
 
@@ -217,6 +221,21 @@ function buildContentStream(chunks: Buffer[]) {
         size_bytes: VAULT_CONTENT.length,
         chunks: (async function* () { yield* chunks; })(),
     };
+}
+
+/**
+ * Builds a response whose client never takes the bytes: the first chunk written to it stays pending forever.
+ * @returns The response
+ */
+function buildStalledResponse(): Response {
+    const stream = new Writable({ write: () => { /* The callback is never called: the client is stalled */ } });
+
+    const response = Object.assign(stream, { headersSent: false, status: jest.fn(), attachment: jest.fn(), set: jest.fn() });
+    response.status.mockReturnValue(response);
+    response.attachment.mockReturnValue(response);
+    response.set.mockReturnValue(response);
+
+    return response as unknown as Response;
 }
 
 /**

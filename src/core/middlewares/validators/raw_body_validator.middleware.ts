@@ -6,8 +6,10 @@ import { BODY_COMPRESSED_ERROR_TYPE, BODY_TOO_LARGE_ERROR_TYPE, buildCompressedB
 
 /* The application never sends a KeePass file as is: it wraps it in an envelope encrypted on the device
    (SubRosa Vault Envelope, "SRVE" then the version byte). The API only checks these 5 bytes: the rest of
-   the envelope (salt, nonce, ciphertext, authentication tag) is opaque to it, by design */
-const ENVELOPE_MAGIC_BYTES = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x01]);
+   the envelope (salt, nonce, ciphertext, authentication tag) is opaque to it, by design.
+   Version 2 is the only one accepted: the envelopes of version 1 did not tell which vault and which version
+   of it they hold, and the application does not open them any more */
+const ENVELOPE_MAGIC_BYTES = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x02]);
 
 /* Header of the envelope (magic bytes, version, salt, nonce) and the authentication tag that ends it:
    nothing shorter can be an envelope */

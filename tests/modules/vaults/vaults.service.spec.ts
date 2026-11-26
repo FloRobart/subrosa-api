@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import AppConfig from '../../../src/config/AppConfig';
 import { AppError } from '../../../src/core/models/AppError.model';
-import { Database, poolExecutor, QueryExecutor } from '../../../src/core/models/Database.model';
+import { Database, QueryExecutor } from '../../../src/core/models/Database.model';
 import * as VaultsRepository from '../../../src/modules/vaults/vaults.repository';
-import { deleteVault, deleteVaults, insertVault, purgeExpiredVaultsOfAllUsers, restoreVault, selectVaultContent, selectVaultRevisionContent, selectVaults, updateVaultContent } from '../../../src/modules/vaults/vaults.service';
+import { deleteVault, deleteVaults, insertVault, selectVaultContent, selectVaults, updateVaultContent } from '../../../src/modules/vaults/vaults.service';
 import { Vault, VaultContentUpdate, VaultInsert } from '../../../src/modules/vaults/vaults.types';
 
 
@@ -13,62 +13,49 @@ jest.mock('../../../src/modules/vaults/vaults.repository', () => ({
     selectVaults: jest.fn(),
     selectVault: jest.fn(),
     selectVaultContentChunk: jest.fn(),
-    selectVaultRevision: jest.fn(),
-    selectVaultRevisionContentChunk: jest.fn(),
     deleteVaults: jest.fn(),
     lockVaultsOfUser: jest.fn(),
-    purgeExpiredVaults: jest.fn(),
-    purgeExpiredVaultsOfAllUsers: jest.fn(),
     countVaults: jest.fn(),
-    purgeOldestDeletedVaults: jest.fn(),
+    sumVaultsSizeBytes: jest.fn(),
     insertVault: jest.fn(),
     selectVaultForUpdate: jest.fn(),
-    archiveVaultContent: jest.fn(),
     updateVaultContent: jest.fn(),
-    deleteVaultRevisionsBeyond: jest.fn(),
-    restoreVault: jest.fn(),
     deleteVault: jest.fn(),
 }));
 
 const selectVaultsMock = VaultsRepository.selectVaults as jest.Mock;
 const selectVaultMock = VaultsRepository.selectVault as jest.Mock;
 const selectVaultContentChunkMock = VaultsRepository.selectVaultContentChunk as jest.Mock;
-const selectVaultRevisionMock = VaultsRepository.selectVaultRevision as jest.Mock;
-const selectVaultRevisionContentChunkMock = VaultsRepository.selectVaultRevisionContentChunk as jest.Mock;
 const deleteVaultsMock = VaultsRepository.deleteVaults as jest.Mock;
 const lockVaultsOfUserMock = VaultsRepository.lockVaultsOfUser as jest.Mock;
-const purgeExpiredVaultsMock = VaultsRepository.purgeExpiredVaults as jest.Mock;
-const purgeExpiredVaultsOfAllUsersMock = VaultsRepository.purgeExpiredVaultsOfAllUsers as jest.Mock;
 const countVaultsMock = VaultsRepository.countVaults as jest.Mock;
-const purgeOldestDeletedVaultsMock = VaultsRepository.purgeOldestDeletedVaults as jest.Mock;
+const sumVaultsSizeBytesMock = VaultsRepository.sumVaultsSizeBytes as jest.Mock;
 const insertVaultMock = VaultsRepository.insertVault as jest.Mock;
 const selectVaultForUpdateMock = VaultsRepository.selectVaultForUpdate as jest.Mock;
-const archiveVaultContentMock = VaultsRepository.archiveVaultContent as jest.Mock;
 const updateVaultContentMock = VaultsRepository.updateVaultContent as jest.Mock;
-const deleteVaultRevisionsBeyondMock = VaultsRepository.deleteVaultRevisionsBeyond as jest.Mock;
-const restoreVaultMock = VaultsRepository.restoreVault as jest.Mock;
 const deleteVaultMock = VaultsRepository.deleteVault as jest.Mock;
 
 /* Executor of the transaction, given to the repository by the service */
 const transactionExecute = jest.fn() as unknown as QueryExecutor;
 
-/* Days a deleted vault is kept, as the service reads them from the configuration */
-const RETENTION_DAYS = AppConfig.vault_retention_days;
+/* Bytes the vaults of a user can weigh in total, as the service reads them from the configuration */
+const ACCOUNT_STORAGE_BYTES = AppConfig.max_account_storage_bytes;
+const STORAGE_LIMIT_ERROR = { httpStatus: 507, message: 'The vaults of a user cannot weigh more than 128 MiB in total' };
 
 const USER_ID = 42;
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 
 /* Envelopes sealed by the application: their magic bytes and version, then opaque bytes */
-const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x01];
+const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x02];
 const STORED_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x01)]);
 const NEW_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x02)]);
 
 
 
 /**
- * insertVault tests: a user cannot have more than 20 vaults, checked in the transaction creating the vault,
- * the deleted vaults make room for a new one, and the server digests the bytes.
+ * insertVault tests: a user cannot have more than 20 vaults nor more bytes than the storage limit, both checked
+ * in the transaction creating the vault, and the server digests the bytes.
  */
 describe('insertVault tests', () => {
     let transactionMock: jest.SpyInstance;
@@ -77,50 +64,36 @@ describe('insertVault tests', () => {
     beforeEach(() => {
         /* The transaction only runs the queries: no database is needed to test the rules of the creation */
         transactionMock = jest.spyOn(Database, 'transaction').mockImplementation((queries) => queries(transactionExecute));
+        countVaultsMock.mockResolvedValue(0);
+        sumVaultsSizeBytesMock.mockResolvedValue(0);
+        insertVaultMock.mockResolvedValue(buildVault());
     });
 
 
     afterEach(() => {
         jest.restoreAllMocks();
+        jest.resetAllMocks();
     });
 
 
-    it('Refuses a new vault to a user who already has 20 vaults that are not deleted, inside the transaction', async () => {
+    it('Refuses a new vault to a user who already has 20 vaults, inside the transaction', async () => {
         countVaultsMock.mockResolvedValue(20);
-        purgeOldestDeletedVaultsMock.mockResolvedValue(0);
 
         const insertion = insertVault(buildVaultInsert());
 
         await expect(insertion).rejects.toBeInstanceOf(AppError);
         await expect(insertion).rejects.toMatchObject({ httpStatus: 403, message: 'A user cannot have more than 20 vaults' });
-        expect(purgeOldestDeletedVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID, 1);
         expect(transactionMock).toHaveBeenCalledTimes(1);
         expect(insertVaultMock).not.toHaveBeenCalled();
     });
 
 
-    it('Purges the vault deleted first to make room for the new vault of a user at the limit', async () => {
-        countVaultsMock.mockResolvedValue(20);
-        purgeOldestDeletedVaultsMock.mockResolvedValue(1);
-        insertVaultMock.mockResolvedValue(buildVault());
-
-        const vault = await insertVault(buildVaultInsert());
-
-        expect(purgeOldestDeletedVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID, 1);
-        expect(getCallOrder(countVaultsMock)).toBeLessThan(getCallOrder(purgeOldestDeletedVaultsMock));
-        expect(getCallOrder(purgeOldestDeletedVaultsMock)).toBeLessThan(getCallOrder(insertVaultMock));
-        expect(vault).toEqual(buildVault());
-    });
-
-
-    it('Creates the vault of a user below the limit, with the size and the SHA-256 of its bytes', async () => {
+    it('Creates the vault of a user below the limits, with the size and the SHA-256 of its bytes', async () => {
         countVaultsMock.mockResolvedValue(19);
-        insertVaultMock.mockResolvedValue(buildVault());
 
         const vault = await insertVault(buildVaultInsert());
 
         expect(countVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
-        expect(purgeOldestDeletedVaultsMock).not.toHaveBeenCalled();
         expect(insertVaultMock).toHaveBeenCalledWith(transactionExecute, {
             user_id: USER_ID,
             name: VAULT_NAME,
@@ -132,25 +105,43 @@ describe('insertVault tests', () => {
     });
 
 
-    it('Locks the vaults of the user, purges the expired ones, then counts and inserts, all in one transaction', async () => {
-        countVaultsMock.mockResolvedValue(0);
-        insertVaultMock.mockResolvedValue(buildVault());
+    it('Refuses a new vault that would make the vaults of the user weigh more than the storage limit', async () => {
+        sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - STORED_CONTENT.length + 1);
 
+        const insertion = insertVault(buildVaultInsert());
+
+        await expect(insertion).rejects.toBeInstanceOf(AppError);
+        await expect(insertion).rejects.toMatchObject(STORAGE_LIMIT_ERROR);
+        expect(sumVaultsSizeBytesMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
+        expect(insertVaultMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Creates the vault that brings the vaults of the user exactly to the storage limit', async () => {
+        sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - STORED_CONTENT.length);
+
+        await insertVault(buildVaultInsert());
+
+        expect(insertVaultMock).toHaveBeenCalledTimes(1);
+    });
+
+
+    it('Locks the vaults of the user, then counts, weighs and inserts, all in one transaction', async () => {
         await insertVault(buildVaultInsert());
 
         expect(transactionMock).toHaveBeenCalledTimes(1);
         expect(lockVaultsOfUserMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
-        expect(purgeExpiredVaultsMock).toHaveBeenCalledWith(transactionExecute, USER_ID, RETENTION_DAYS);
-        expect(getCallOrder(lockVaultsOfUserMock)).toBeLessThan(getCallOrder(purgeExpiredVaultsMock));
-        expect(getCallOrder(purgeExpiredVaultsMock)).toBeLessThan(getCallOrder(countVaultsMock));
-        expect(getCallOrder(countVaultsMock)).toBeLessThan(getCallOrder(insertVaultMock));
+        expect(getCallOrder(lockVaultsOfUserMock)).toBeLessThan(getCallOrder(countVaultsMock));
+        expect(getCallOrder(countVaultsMock)).toBeLessThan(getCallOrder(sumVaultsSizeBytesMock));
+        expect(getCallOrder(sumVaultsSizeBytesMock)).toBeLessThan(getCallOrder(insertVaultMock));
     });
 });
 
 
 
 /**
- * updateVaultContent tests: the bytes only change when the client is up to date, in one transaction.
+ * updateVaultContent tests: the bytes only change when the client is up to date and the storage limit allows
+ * them, in one transaction. The previous bytes are not kept.
  */
 describe('updateVaultContent tests', () => {
     let transactionMock: jest.SpyInstance;
@@ -159,11 +150,13 @@ describe('updateVaultContent tests', () => {
     beforeEach(() => {
         /* The transaction only runs the queries: no database is needed to test the rules of the update */
         transactionMock = jest.spyOn(Database, 'transaction').mockImplementation((queries) => queries(transactionExecute));
+        sumVaultsSizeBytesMock.mockResolvedValue(0);
     });
 
 
     afterEach(() => {
         jest.restoreAllMocks();
+        jest.resetAllMocks();
     });
 
 
@@ -174,13 +167,11 @@ describe('updateVaultContent tests', () => {
 
         expect(result).toEqual({ conflict: true, vault: buildVault({ version: 3 }) });
         expect(result.vault).not.toHaveProperty('content');
-        expect(archiveVaultContentMock).not.toHaveBeenCalled();
         expect(updateVaultContentMock).not.toHaveBeenCalled();
-        expect(deleteVaultRevisionsBeyondMock).not.toHaveBeenCalled();
     });
 
 
-    it('Archives the current bytes in the database, stores the new ones with their digest and keeps 10 revisions when the client is up to date', async () => {
+    it('Stores the new bytes with their digest when the client is up to date', async () => {
         const currentVault = buildVault({ version: 3 });
         const updatedVault = buildVault({ version: 4, size_bytes: NEW_CONTENT.length, content_sha256: sha256Of(NEW_CONTENT) });
         selectVaultForUpdateMock.mockResolvedValue(currentVault);
@@ -190,7 +181,6 @@ describe('updateVaultContent tests', () => {
 
         expect(result).toEqual({ conflict: false, vault: updatedVault });
         expect(selectVaultForUpdateMock).toHaveBeenCalledWith(transactionExecute, USER_ID, VAULT_ID);
-        expect(archiveVaultContentMock).toHaveBeenCalledWith(transactionExecute, VAULT_ID);
         expect(updateVaultContentMock).toHaveBeenCalledWith(transactionExecute, {
             id: VAULT_ID,
             user_id: USER_ID,
@@ -198,19 +188,19 @@ describe('updateVaultContent tests', () => {
             size_bytes: NEW_CONTENT.length,
             content_sha256: sha256Of(NEW_CONTENT),
         });
-        expect(deleteVaultRevisionsBeyondMock).toHaveBeenCalledWith(transactionExecute, VAULT_ID, 10);
     });
 
 
-    it('Runs everything in one transaction: the revision is archived before the update, the pruning comes last', async () => {
+    it('Runs everything in one transaction: the vaults of the user are locked first, then the vault, then the update', async () => {
         selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
         updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
 
         await updateVaultContent(buildVaultContentUpdate({ expected_version: 3 }));
 
         expect(transactionMock).toHaveBeenCalledTimes(1);
-        expect(getCallOrder(archiveVaultContentMock)).toBeLessThan(getCallOrder(updateVaultContentMock));
-        expect(getCallOrder(updateVaultContentMock)).toBeLessThan(getCallOrder(deleteVaultRevisionsBeyondMock));
+        expect(lockVaultsOfUserMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
+        expect(getCallOrder(lockVaultsOfUserMock)).toBeLessThan(getCallOrder(selectVaultForUpdateMock));
+        expect(getCallOrder(selectVaultForUpdateMock)).toBeLessThan(getCallOrder(updateVaultContentMock));
     });
 
 
@@ -223,63 +213,80 @@ describe('updateVaultContent tests', () => {
         await expect(update).rejects.toHaveProperty('httpStatus', 404);
         expect(updateVaultContentMock).not.toHaveBeenCalled();
     });
+
+
+    it('Refuses bytes larger than the previous ones when they would break the storage limit, counting only what they add', async () => {
+        const largerContent = Buffer.concat([NEW_CONTENT, Buffer.alloc(10)]);
+        selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
+        sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - 9);
+
+        const update = updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: largerContent }));
+
+        await expect(update).rejects.toMatchObject(STORAGE_LIMIT_ERROR);
+        expect(updateVaultContentMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Accepts bytes larger than the previous ones as long as the storage limit holds', async () => {
+        const largerContent = Buffer.concat([NEW_CONTENT, Buffer.alloc(10)]);
+        selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
+        updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
+        sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - 10);
+
+        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: largerContent }));
+
+        expect(result.conflict).toBe(false);
+    });
+
+
+    it('Always accepts bytes that are not larger than the previous ones, even for a user over a lowered storage limit', async () => {
+        selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
+        updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
+        sumVaultsSizeBytesMock.mockResolvedValue(2 * ACCOUNT_STORAGE_BYTES);
+
+        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: NEW_CONTENT }));
+
+        expect(result.conflict).toBe(false);
+        expect(updateVaultContentMock).toHaveBeenCalledTimes(1);
+    });
 });
 
 
 
 /**
- * Deletion tests: a deleted vault is kept during its retention delay, and the expired ones are purged on the way.
+ * Listing and deletion tests: nothing is purged on the way any more, and a deleted vault is deleted for good.
  */
-describe('Deletion tests', () => {
-    it('Purges the expired vaults of the user before listing the vaults', async () => {
+describe('Listing and deletion tests', () => {
+    afterEach(() => {
+        jest.resetAllMocks();
+    });
+
+
+    it('Lists the vaults of the user', async () => {
         selectVaultsMock.mockResolvedValue([buildVault()]);
 
         const vaults = await selectVaults(USER_ID);
 
-        expect(purgeExpiredVaultsMock).toHaveBeenCalledWith(poolExecutor, USER_ID, RETENTION_DAYS);
-        expect(getCallOrder(purgeExpiredVaultsMock)).toBeLessThan(getCallOrder(selectVaultsMock));
+        expect(selectVaultsMock).toHaveBeenCalledWith(USER_ID);
         expect(vaults).toEqual([buildVault()]);
     });
 
 
-    it('Purges the expired vaults of the user, then marks the vault as deleted', async () => {
-        const deletedVault = buildVault({ deleted_at: new Date('2026-11-10T10:00:00.000Z') });
-        deleteVaultMock.mockResolvedValue(deletedVault);
+    it('Deletes the vault of the user', async () => {
+        deleteVaultMock.mockResolvedValue(buildVault());
 
         const vault = await deleteVault(USER_ID, VAULT_ID);
 
-        expect(purgeExpiredVaultsMock).toHaveBeenCalledWith(poolExecutor, USER_ID, RETENTION_DAYS);
         expect(deleteVaultMock).toHaveBeenCalledWith(USER_ID, VAULT_ID);
-        expect(getCallOrder(purgeExpiredVaultsMock)).toBeLessThan(getCallOrder(deleteVaultMock));
-        expect(vault).toEqual(deletedVault);
-    });
-
-
-    it('Restores a deleted vault within the retention delay of the configuration', async () => {
-        restoreVaultMock.mockResolvedValue(buildVault());
-
-        const vault = await restoreVault(USER_ID, VAULT_ID);
-
-        expect(restoreVaultMock).toHaveBeenCalledWith(USER_ID, VAULT_ID, RETENTION_DAYS);
         expect(vault).toEqual(buildVault());
-    });
-
-
-    it('Purges the expired vaults of every user with the retention delay of the configuration', async () => {
-        purgeExpiredVaultsOfAllUsersMock.mockResolvedValue(3);
-
-        const purgedVaultsCount = await purgeExpiredVaultsOfAllUsers();
-
-        expect(purgeExpiredVaultsOfAllUsersMock).toHaveBeenCalledWith(RETENTION_DAYS);
-        expect(purgedVaultsCount).toBe(3);
     });
 });
 
 
 
 /**
- * selectVaultContent and selectVaultRevisionContent tests: the bytes are read chunk by chunk, all of them at the
- * version given by the metadata, and a vault changed halfway stops the download.
+ * selectVaultContent tests: the bytes are read chunk by chunk, all of them at the version given by the metadata,
+ * and a vault changed halfway stops the download.
  */
 describe('Content download tests', () => {
     /* Size of a chunk read by the service, and a vault of two chunks and a half */
@@ -337,19 +344,6 @@ describe('Content download tests', () => {
         await expect(collect(content.chunks)).rejects.toMatchObject({ httpStatus: 409 });
     });
 
-
-    it('Reads the bytes of a revision chunk by chunk, under the name of its vault', async () => {
-        const revision = { id: 7, vault_id: VAULT_ID, version: 2, size_bytes: STORED_CONTENT.length, content_sha256: sha256Of(STORED_CONTENT), created_at: new Date(), name: VAULT_NAME };
-        selectVaultRevisionMock.mockResolvedValue(revision);
-        selectVaultRevisionContentChunkMock.mockResolvedValue(STORED_CONTENT);
-
-        const content = await selectVaultRevisionContent(USER_ID, VAULT_ID, 7);
-        const chunks = await collect(content.chunks);
-
-        expect(content).toMatchObject({ name: VAULT_NAME, version: 2 });
-        expect(Buffer.concat(chunks)).toEqual(STORED_CONTENT);
-        expect(selectVaultRevisionContentChunkMock).toHaveBeenCalledWith(USER_ID, VAULT_ID, 7, 0, STORED_CONTENT.length);
-    });
 });
 
 
@@ -412,7 +406,6 @@ function buildVault(overrides: Partial<Vault> = {}): Vault {
         content_sha256: sha256Of(STORED_CONTENT),
         version: 1,
 
-        deleted_at: null,
         created_at: new Date('2026-11-09T15:30:12.000Z'),
         updated_at: new Date('2026-11-09T16:00:00.000Z'),
 
