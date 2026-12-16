@@ -139,25 +139,27 @@ export async function updateVault(vaultUpdate: VaultUpdate): Promise<Vault> {
 }
 
 /**
- * Replace the bytes of a vault of a user, if the client is up to date.
- * The previous bytes are not kept and the version of the vault grows by one. A client holding an older
- * version gets the current vault back instead, to synchronize before trying again.
+ * Replace the bytes of a vault of a user, if the client is up to date: the bytes it last saw, named by their
+ * SHA-256, must still be the ones of the vault. Their version could not tell it: a database restored from a
+ * backup gives a version number again, to other bytes, which the client would overwrite without ever seeing them.
+ * The previous bytes are not kept and the version of the vault grows by one. A client that is not up to date
+ * gets the current vault back instead, to synchronize before trying again.
  * Everything happens in one transaction, on a locked vault: two devices cannot update it at the same time.
  * The vaults of the user are locked first, like for a creation: two uploads cannot both pass the storage limit.
- * @param vaultContentUpdate The vault to update, with its new bytes and the version the client last saw.
+ * @param vaultContentUpdate The vault to update, with its new bytes and the SHA-256 of the bytes the client last saw.
  * @returns The updated Vault object, or the current one when the client was not up to date (conflict).
  * @throws AppError 404 if the user has no vault with this ID, 507 if the vaults of the user would weigh too much,
  * or if there is an issue updating the vault.
  */
 export async function updateVaultContent(vaultContentUpdate: VaultContentUpdate): Promise<VaultContentUpdateResult> {
     try {
-        const { expected_version, ...vaultContent } = vaultContentUpdate;
+        const { expected_content_sha256, ...vaultContent } = vaultContentUpdate;
         const digest = digestContent(vaultContent.content);
 
         const result = await Database.transaction(async (execute): Promise<VaultContentUpdateResult> => {
             await VaultsRepository.lockVaultsOfUser(execute, vaultContent.user_id);
             const currentVault = await VaultsRepository.selectVaultForUpdate(execute, vaultContent.user_id, vaultContent.id);
-            if (currentVault.version !== expected_version) return { conflict: true, vault: currentVault };
+            if (currentVault.content_sha256 !== expected_content_sha256) return { conflict: true, vault: currentVault };
 
             await checkAccountStorage(execute, vaultContent.user_id, digest.size_bytes - currentVault.size_bytes);
             const updatedVault = await VaultsRepository.updateVaultContent(execute, { ...vaultContent, ...digest });
@@ -273,7 +275,8 @@ async function* readContentChunks(sizeBytes: number, readChunk: ContentChunkRead
 
 /**
  * Compute the digest stored with the bytes of a vault: their size and their SHA-256.
- * The client compares the SHA-256 with the one of its own file to know whether it must download the vault.
+ * The client compares the SHA-256 with the one of its own file to know whether it must download the vault,
+ * and sends it back in If-Match to name the bytes its update replaces.
  * @param content The bytes of the vault
  * @returns The digest of the bytes
  */

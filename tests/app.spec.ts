@@ -64,6 +64,9 @@ const OTHER_VAULT_ID = '9f8e7d6c-5b4a-4321-8765-0e1f2a3b4c5d';
 const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x02, ...new Array(60).fill(0x5A)]);
 const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
+/* SHA-256 of bytes the vault held before: a client naming them is not up to date */
+const OLDER_CONTENT_SHA256 = '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae';
+
 /* A vault of the user, as the database returns it */
 const STORED_VAULT = {
     id: VAULT_ID,
@@ -178,23 +181,40 @@ describe('Application tests', () => {
     /* ENTITY TAGS */
     /*=============*/
     describe('Entity tags', () => {
-        it('Sends the version of the bytes as the entity tag of a download', async () => {
+        it('Sends the SHA-256 of the bytes as the entity tag of a download, next to their version', async () => {
             const response = await request(`${url}/vaults/${VAULT_ID}/content`);
 
             expect(response.status).toBe(200);
-            expect(response.headers.get('etag')).toBe('"3"');
+            expect(response.headers.get('etag')).toBe(`"${VAULT_CONTENT_SHA256}"`);
             expect(response.headers.get('x-vault-version')).toBe('3');
         });
 
 
         it('Sends no entity tag with the metadata of a vault, which If-Match would refuse', async () => {
             const read = await request(`${url}/vaults/${VAULT_ID}`);
-            const updated = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': '"3"', 'content-type': 'application/octet-stream' }, 'PUT', VAULT_CONTENT);
+            const updated = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': `"${VAULT_CONTENT_SHA256}"`, 'content-type': 'application/octet-stream' }, 'PUT', VAULT_CONTENT);
 
             expect(read.status).toBe(200);
             expect(read.headers.get('etag')).toBeNull();
             expect(updated.status).toBe(200);
             expect(updated.headers.get('etag')).toBeNull();
+        });
+
+
+        it('Answers 409 with the current vault, and keeps its bytes, when If-Match names bytes the vault does not hold any more', async () => {
+            const response = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': `"${OLDER_CONTENT_SHA256}"`, 'content-type': 'application/octet-stream' }, 'PUT', VAULT_CONTENT);
+
+            expect(response.status).toBe(409);
+            expect(JSON.parse(response.body)).toMatchObject({ id: VAULT_ID, content_sha256: VAULT_CONTENT_SHA256, version: STORED_VAULT.version });
+            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('UPDATE vaults SET content') }));
+        });
+
+
+        it('Refuses with 400 an If-Match holding a version, which a restored backup gives again to other bytes', async () => {
+            const response = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': `"${STORED_VAULT.version}"`, 'content-type': 'application/octet-stream' }, 'PUT', VAULT_CONTENT);
+
+            expect(response.status).toBe(400);
+            expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('UPDATE vaults SET content') }));
         });
     });
 
@@ -329,7 +349,7 @@ describe('Application tests', () => {
             const largerContent = Buffer.concat([VAULT_CONTENT, Buffer.alloc(16)]);
             executeMock.mockImplementation(answerLikeTheDatabase(STORED_VAULT, AppConfig.max_account_storage_bytes));
 
-            const response = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': '"3"', 'content-type': 'application/octet-stream' }, 'PUT', largerContent);
+            const response = await request(`${url}/vaults/${VAULT_ID}/content`, { 'if-match': `"${VAULT_CONTENT_SHA256}"`, 'content-type': 'application/octet-stream' }, 'PUT', largerContent);
 
             expect(response.status).toBe(507);
             expect(executeMock).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('UPDATE vaults SET content') }));

@@ -72,7 +72,7 @@ Les métadonnées d'un coffre sont renvoyées en JSON. Ses octets ne le sont jam
 | `GET` | `/vaults` | Liste des coffres de l'utilisateur (`204` s'il n'en a aucun). |
 | `POST` | `/vaults` | Crée un coffre. Le corps est l'enveloppe chiffrée du coffre, le nom vient de l'en-tête `X-Vault-Name` (voir les [règles du nom](#nom-dun-coffre), envoyé en UTF-8 s'il contient des accents ou un autre alphabet). Répond `201` avec les métadonnées (version 1), `409` si un coffre porte déjà ce nom, `403` au-delà de 20 coffres, `507` au-delà du [quota de stockage](#limites), `413` au-delà de 32 Mio, `415` si le corps est compressé, `408` si le corps met trop de temps à arriver, `429` ou `503` au-delà des [limites](#limites). |
 | `GET` | `/vaults/:id` | Métadonnées d'un coffre. |
-| `GET` | `/vaults/:id/content` | Octets d'un coffre, avec les en-têtes `ETag: "<version>"`, `X-Vault-Version`, `X-Vault-Sha256` et `Content-Disposition: attachment; filename="<nom ASCII>"; filename*=UTF-8''<nom encodé>` (RFC 6266 : un nom avec des accents ou un autre alphabet est encodé en pour-cent dans `filename*`, à côté d'un nom de repli ASCII). Répond `429` ou `503` au-delà des [limites](#limites). |
+| `GET` | `/vaults/:id/content` | Octets d'un coffre, avec les en-têtes `ETag: "<sha256>"`, `X-Vault-Version`, `X-Vault-Sha256` et `Content-Disposition: attachment; filename="<nom ASCII>"; filename*=UTF-8''<nom encodé>` (RFC 6266 : un nom avec des accents ou un autre alphabet est encodé en pour-cent dans `filename*`, à côté d'un nom de repli ASCII). Répond `429` ou `503` au-delà des [limites](#limites). |
 | `PUT` | `/vaults/:id/content` | Remplace les octets d'un coffre. Exige l'en-tête `If-Match` (voir le [protocole de synchronisation](#protocole-de-synchronisation)). Répond `200` avec les nouvelles métadonnées, `409` avec les métadonnées actuelles en cas de conflit, `428` sans `If-Match`, `507` au-delà du [quota de stockage](#limites), `413` au-delà de 32 Mio, `415` si le corps est compressé, `408` si le corps met trop de temps à arriver, `429` ou `503` au-delà des [limites](#limites). |
 | `PATCH` | `/vaults/:id` | Renomme un coffre : `{ "name": "..." }` (mêmes règles que `X-Vault-Name`). Répond `409` si un coffre porte déjà ce nom. |
 | `DELETE` | `/vaults/:id` | Supprime **définitivement** un coffre : rien n'est conservé, rien ne peut le restaurer. Répond les métadonnées du coffre supprimé. |
@@ -100,23 +100,25 @@ L'application nettoie le nom du fichier avec les mêmes règles avant de l'envoy
 
 Les erreurs sont renvoyées en JSON, sous la forme d'un message : `"No vault found"`. La documentation complète est servie par Swagger sur `/api-docs` en développement.
 
-Toutes les réponses portent `Cache-Control: no-store` (et `Pragma: no-cache`) : ni un navigateur ni un proxy ne doit conserver les octets ou les métadonnées d'un coffre. Seules les routes `content` envoient un `ETag`, qui est la version du coffre ; les réponses JSON n'en portent aucun. La version de `If-Match` n'est acceptée qu'en chiffres décimaux, jusqu'à `2147483647` ; une autre écriture (`0x10`, `1e2`) ou une valeur plus grande répond `400`.
+Toutes les réponses portent `Cache-Control: no-store` (et `Pragma: no-cache`) : ni un navigateur ni un proxy ne doit conserver les octets ou les métadonnées d'un coffre. Seules les routes `content` envoient un `ETag`, qui est l'empreinte SHA-256 des octets du coffre ; les réponses JSON n'en portent aucun. `If-Match` n'accepte que cette empreinte, en 64 caractères hexadécimaux minuscules, entre guillemets ou non ; toute autre valeur, un numéro de version par exemple, répond `400`.
 
 Chaque requête est inscrite dans le journal d'accès (`LOG_FORMAT`), y compris celles refusées par le limiteur de requêtes ou l'authentification (`429`, `401`). Le journal porte au plus l'identifiant de l'utilisateur, jamais son email.
 
 # Protocole de synchronisation
 
-Un même coffre peut être modifié depuis plusieurs appareils. Pour qu'une modification ne soit jamais écrasée sans être vue, chaque coffre porte une **version**, qui augmente de un à chaque mise à jour de ses octets.
+Un même coffre peut être modifié depuis plusieurs appareils. Pour qu'une modification ne soit jamais écrasée sans être vue, l'appareil désigne les octets dont il est parti par leur **empreinte SHA-256**, et l'API ne remplace que ceux-là. Chaque coffre porte aussi une **version**, qui augmente de un à chaque mise à jour de ses octets.
 
-1. L'appareil télécharge le coffre (`GET /vaults/:id/content`) et retient sa version, donnée par l'en-tête `ETag` (`"3"`) ou `X-Vault-Version` (`3`).
+1. L'appareil télécharge le coffre (`GET /vaults/:id/content`) et retient son empreinte, donnée par l'en-tête `ETag` (`"<sha256>"`) ou `X-Vault-Sha256`, ainsi que sa version (`X-Vault-Version`).
 2. L'utilisateur modifie le fichier sur l'appareil.
-3. L'appareil envoie le fichier modifié (`PUT /vaults/:id/content`) avec l'en-tête `If-Match: "3"` : la version qu'il a téléchargée.
-4. Si le coffre est toujours en version 3, l'API remplace les anciens octets par les nouveaux, passe le coffre en version 4 et répond `200` avec les nouvelles métadonnées. Les anciens octets ne sont pas conservés.
-5. Si le coffre a changé entre-temps (un autre appareil l'a mis en version 4), l'API ne touche à rien et répond `409` avec les métadonnées **actuelles** du coffre. L'appareil télécharge alors la version 4, fusionne ses modifications avec elle, puis renvoie le résultat avec `If-Match: "4"`.
+3. L'appareil envoie le fichier modifié (`PUT /vaults/:id/content`) avec l'en-tête `If-Match: "<sha256>"` : l'empreinte des octets qu'il a téléchargés.
+4. Si le coffre a toujours ces octets, l'API les remplace par les nouveaux, augmente la version de un et répond `200` avec les nouvelles métadonnées. Les anciens octets ne sont pas conservés.
+5. Si le coffre a changé entre-temps (un autre appareil a envoyé d'autres octets), l'API ne touche à rien et répond `409` avec les métadonnées **actuelles** du coffre. L'appareil télécharge alors les nouveaux octets, fusionne ses modifications avec eux, puis renvoie le résultat avec leur empreinte dans `If-Match`.
 
 La comparaison et la mise à jour se font dans une seule transaction, sur un coffre verrouillé : deux appareils ne peuvent pas le mettre à jour en même temps.
 
-L'empreinte `content_sha256` des métadonnées permet à l'appareil de savoir, sans télécharger le coffre, si son fichier local est identique à celui du serveur.
+**Pourquoi l'empreinte, et pas la version.** Quand la base est restaurée depuis une sauvegarde, la version d'un coffre revient en arrière, et le numéro suivant est donné une seconde fois, à d'autres octets. Un appareil qui ne regarderait que la version croirait le coffre inchangé et écraserait ces octets sans les avoir vus. L'empreinte ne désigne jamais deux contenus différents : l'application chiffre chaque enveloppe avec un nonce aléatoire, donc deux envois n'ont jamais les mêmes octets.
+
+L'empreinte `content_sha256` des métadonnées permet aussi à l'appareil de savoir, sans télécharger le coffre, si le serveur a toujours les octets qu'il connaît.
 
 # Limites
 

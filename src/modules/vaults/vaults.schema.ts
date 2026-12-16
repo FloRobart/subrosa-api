@@ -2,15 +2,6 @@ import { z } from "zod";
 
 
 
-/* Largest value of an INTEGER column of PostgreSQL: a bigger version cannot exist, and would make the query fail */
-export const POSTGRESQL_INTEGER_MAX = 2147483647;
-
-/* Decimal digits only, at most the 10 of POSTGRESQL_INTEGER_MAX: "0x10", "1e2" or "1.5" are not versions */
-const DECIMAL_INTEGER_PATTERN = /^\d{1,10}$/;
-
-/* Positive integer that fits an INTEGER column of PostgreSQL */
-const PositiveIntegerSchema = z.int().min(1).max(POSTGRESQL_INTEGER_MAX);
-
 /* Longest name of a vault, extension included: the size of the name column (VARCHAR(255)) */
 const VAULT_NAME_MAX_LENGTH = 255;
 
@@ -61,15 +52,16 @@ const VaultContentBytesSchema = z.instanceof(Buffer);
 /* UTILITIES */
 /*===========*/
 /**
- * Converts the text of a version into a number, when it is only made of decimal digits.
- * Any other text is left as is, for the schema of the number to refuse it.
- * @param value The text of the version, or anything else
- * @returns The version as a number, or the value untouched
+ * Reads the value of an entity tag, as a client sends it back in If-Match: quoted ("value"), quoted and
+ * weakened by a proxy (W/"value"), or bare. Anything but a text is left as is, for the schema of the value
+ * to refuse it.
+ * @param value The entity tag as the client sent it, or anything else
+ * @returns The value of the entity tag, or the value untouched
  */
-function parseDecimalInteger(value: unknown): unknown {
-    if (typeof value === "string" && DECIMAL_INTEGER_PATTERN.test(value)) return Number(value);
+function unquoteEntityTag(value: unknown): unknown {
+    if (typeof value !== "string") return value;
 
-    return value;
+    return value.trim().replace(/^(W\/)?"(.*)"$/, "$2");
 }
 
 /**
@@ -154,12 +146,10 @@ export const VaultsUpdateSchema = VaultsUpdateBodySchema.extend({
     user_id: VaultsSchema.shape.user_id,
 });
 
-/* Version of the vault the client last saw, from the If-Match header: the entity tag sent with the bytes
-   ("3", or W/"3" once weakened by a proxy), or the bare number */
-export const VaultsIfMatchSchema = z.preprocess(
-    (val) => typeof val === "string" ? parseDecimalInteger(val.trim().replace(/^(W\/)?"(.*)"$/, "$2")) : val,
-    PositiveIntegerSchema,
-);
+/* Bytes of the vault the client last saw, named by their SHA-256 in the If-Match header, as the entity tag of
+   their download gives it. Their version cannot name them: a database restored from a backup gives a version
+   number again, to other bytes, while a SHA-256 never names two different contents */
+export const VaultsIfMatchSchema = z.preprocess(unquoteEntityTag, ContentSha256Schema);
 
 /* New bytes of a vault, as the controller gives them to the service */
 export const VaultsContentUpdateSchema = VaultsSchema.pick({
@@ -167,11 +157,11 @@ export const VaultsContentUpdateSchema = VaultsSchema.pick({
     user_id: true,
 }).extend({
     content: VaultContentBytesSchema,
-    expected_version: VaultsSchema.shape.version,
+    expected_content_sha256: VaultsSchema.shape.content_sha256,
 });
 
 /* New bytes of a vault with their digest, as the service gives them to the repository */
 export const VaultsContentUpdateRowSchema = VaultsContentUpdateSchema.omit({
-    expected_version: true,
+    expected_content_sha256: true,
 }).extend(VaultsContentDigestSchema.shape);
 

@@ -164,7 +164,7 @@ const config: AppConfigInterface = {
         origin: (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(origin => origin.trim()),
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
         credentials: true,
-        /* The headers of the content routes: the name of a new vault, and the version the client updates */
+        /* The headers of the content routes: the name of a new vault, and the bytes the client updates */
         allowedHeaders: ['Content-Type', 'Authorization', 'If-Match', 'X-Vault-Name'],
         /* The headers describing the bytes of a vault, which a browser hides from the client unless they are exposed */
         exposedHeaders: ['ETag', 'Content-Disposition', 'X-Vault-Version', 'X-Vault-Sha256'],

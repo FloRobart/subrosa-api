@@ -131,10 +131,10 @@ router.get('/:id', paramsValidator(VaultsIdSchema), VaultsController.selectVault
  *         description: The bytes of the vault
  *         headers:
  *           ETag:
- *             description: The version of the vault, to give back in If-Match to update its bytes
+ *             description: The SHA-256 of the bytes, quoted, to give back in If-Match to update them
  *             schema:
  *               type: string
- *               example: '"3"'
+ *               example: '"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
  *           X-Vault-Version:
  *             description: The version of the vault
  *             schema:
@@ -387,7 +387,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *     tags:
  *       - Vaults
  *     summary: Replace the bytes of a vault of the authenticated user
- *     description: Upload the new envelope of a vault associated with the authenticated user. The If-Match header carries the version the client last saw. If it is still the current one, the new bytes replace the previous ones, which are not kept, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again.
+ *     description: Upload the new envelope of a vault associated with the authenticated user. The If-Match header carries the SHA-256 of the bytes the client last saw. If they are still the bytes of the vault, the new bytes replace them, which are not kept, the version grows by one and the new metadata is returned. Otherwise nothing changes and the current metadata is returned with a 409, so that the client downloads the current bytes, merges them and tries again. The version cannot name the bytes, since a database restored from a backup gives a version number again to other bytes.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -401,10 +401,10 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *       - in: header
  *         name: If-Match
  *         required: true
- *         description: The version of the vault the client last saw, as the ETag of its bytes ("3") or as a bare number (3)
+ *         description: The SHA-256 of the bytes of the vault the client last saw, in lower case hexadecimal, as the ETag of their download gives it (quoted) or bare
  *         schema:
  *           type: string
- *           example: '"3"'
+ *           example: '"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
  *     requestBody:
  *       required: true
  *       content:
@@ -439,7 +439,7 @@ router.patch('/:id', paramsValidator(VaultsIdSchema), bodyValidator(VaultsUpdate
  *       408:
  *         description: Request timeout. The request was not received within REQUEST_TIMEOUT (60 seconds by default), the connection is closed.
  *       409:
- *         description: Conflict. The vault changed since the version sent in If-Match. The body is the current vault, untouched.
+ *         description: Conflict. The bytes of the vault are not the ones named in If-Match any more. The body is the current vault, untouched.
  *         content:
  *           application/json:
  *             schema:

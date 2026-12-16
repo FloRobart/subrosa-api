@@ -5,11 +5,11 @@ import { AppError } from "../../models/AppError.model";
 
 
 /**
- * Middleware validating the 'If-Match' header, which carries the version of the resource the client last saw.
- * A request without this header is refused: the client must say which version it updates, so that a change
- * made on another device is never overwritten without being seen.
+ * Middleware validating the 'If-Match' header, which carries the entity tag of the resource the client last saw.
+ * A request without this header is refused: the client must name what it updates, so that a change made on
+ * another device is never overwritten without being seen.
  * @param schema Zod schema to validate the header with.
- * @returns Express middleware with req.body.validatedData.headers["if-match"] containing the validated version.
+ * @returns Express middleware with req.body.validatedData.headers["if-match"] containing the validated entity tag.
  * @throws AppError with status 428 if the header is missing, 400 if it is invalid.
  */
 export const ifMatchValidator = (schema: ZodType) => (req: Request, _res: Response, next: NextFunction) => {

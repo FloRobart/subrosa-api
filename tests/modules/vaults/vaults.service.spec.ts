@@ -51,6 +51,10 @@ const ENVELOPE_MAGIC_BYTES = [0x53, 0x52, 0x56, 0x45, 0x02];
 const STORED_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x01)]);
 const NEW_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x02)]);
 
+/* Bytes the vault held before STORED_CONTENT, and bytes sent by another device */
+const OLDER_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x03)]);
+const OTHER_DEVICE_CONTENT = Buffer.from([...ENVELOPE_MAGIC_BYTES, ...new Array(60).fill(0x04)]);
+
 
 
 /**
@@ -141,7 +145,8 @@ describe('insertVault tests', () => {
 
 /**
  * updateVaultContent tests: the bytes only change when the client is up to date and the storage limit allows
- * them, in one transaction. The previous bytes are not kept.
+ * them, in one transaction. The previous bytes are not kept. The client is up to date when the bytes it names
+ * by their SHA-256 are still the ones of the vault, whatever the version of the vault.
  */
 describe('updateVaultContent tests', () => {
     let transactionMock: jest.SpyInstance;
@@ -163,10 +168,22 @@ describe('updateVaultContent tests', () => {
     it('Answers a conflict with the current vault, untouched, when the client is not up to date', async () => {
         selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
 
-        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 2 }));
+        const result = await updateVaultContent(buildVaultContentUpdate({ expected_content_sha256: sha256Of(OLDER_CONTENT) }));
 
         expect(result).toEqual({ conflict: true, vault: buildVault({ version: 3 }) });
         expect(result.vault).not.toHaveProperty('content');
+        expect(updateVaultContentMock).not.toHaveBeenCalled();
+    });
+
+
+    it('Answers a conflict when the bytes the client saw are gone, even though the vault is back at the same version', async () => {
+        /* The database was restored from a backup: version 3 now holds the bytes of another device */
+        const vaultOfAnotherDevice = buildVault({ version: 3, content_sha256: sha256Of(OTHER_DEVICE_CONTENT) });
+        selectVaultForUpdateMock.mockResolvedValue(vaultOfAnotherDevice);
+
+        const result = await updateVaultContent(buildVaultContentUpdate({ expected_content_sha256: sha256Of(STORED_CONTENT) }));
+
+        expect(result).toEqual({ conflict: true, vault: vaultOfAnotherDevice });
         expect(updateVaultContentMock).not.toHaveBeenCalled();
     });
 
@@ -177,7 +194,7 @@ describe('updateVaultContent tests', () => {
         selectVaultForUpdateMock.mockResolvedValue(currentVault);
         updateVaultContentMock.mockResolvedValue(updatedVault);
 
-        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: NEW_CONTENT }));
+        const result = await updateVaultContent(buildVaultContentUpdate({ content: NEW_CONTENT }));
 
         expect(result).toEqual({ conflict: false, vault: updatedVault });
         expect(selectVaultForUpdateMock).toHaveBeenCalledWith(transactionExecute, USER_ID, VAULT_ID);
@@ -195,7 +212,7 @@ describe('updateVaultContent tests', () => {
         selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
         updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
 
-        await updateVaultContent(buildVaultContentUpdate({ expected_version: 3 }));
+        await updateVaultContent(buildVaultContentUpdate());
 
         expect(transactionMock).toHaveBeenCalledTimes(1);
         expect(lockVaultsOfUserMock).toHaveBeenCalledWith(transactionExecute, USER_ID);
@@ -207,7 +224,7 @@ describe('updateVaultContent tests', () => {
     it('Refuses the update of a vault the user does not have', async () => {
         selectVaultForUpdateMock.mockRejectedValue(new AppError('No vault found', 404));
 
-        const update = updateVaultContent(buildVaultContentUpdate({ expected_version: 1 }));
+        const update = updateVaultContent(buildVaultContentUpdate());
 
         await expect(update).rejects.toBeInstanceOf(AppError);
         await expect(update).rejects.toHaveProperty('httpStatus', 404);
@@ -220,7 +237,7 @@ describe('updateVaultContent tests', () => {
         selectVaultForUpdateMock.mockResolvedValue(buildVault({ version: 3 }));
         sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - 9);
 
-        const update = updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: largerContent }));
+        const update = updateVaultContent(buildVaultContentUpdate({ content: largerContent }));
 
         await expect(update).rejects.toMatchObject(STORAGE_LIMIT_ERROR);
         expect(updateVaultContentMock).not.toHaveBeenCalled();
@@ -233,7 +250,7 @@ describe('updateVaultContent tests', () => {
         updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
         sumVaultsSizeBytesMock.mockResolvedValue(ACCOUNT_STORAGE_BYTES - 10);
 
-        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: largerContent }));
+        const result = await updateVaultContent(buildVaultContentUpdate({ content: largerContent }));
 
         expect(result.conflict).toBe(false);
     });
@@ -244,7 +261,7 @@ describe('updateVaultContent tests', () => {
         updateVaultContentMock.mockResolvedValue(buildVault({ version: 4 }));
         sumVaultsSizeBytesMock.mockResolvedValue(2 * ACCOUNT_STORAGE_BYTES);
 
-        const result = await updateVaultContent(buildVaultContentUpdate({ expected_version: 3, content: NEW_CONTENT }));
+        const result = await updateVaultContent(buildVaultContentUpdate({ content: NEW_CONTENT }));
 
         expect(result.conflict).toBe(false);
         expect(updateVaultContentMock).toHaveBeenCalledTimes(1);
@@ -414,7 +431,8 @@ function buildVault(overrides: Partial<Vault> = {}): Vault {
 }
 
 /**
- * Builds the update of the bytes of the vault VAULT_ID, as the controller gives it to the service.
+ * Builds the update of the bytes of the vault VAULT_ID, as the controller gives it to the service. By default,
+ * the client is up to date: it names the bytes of the default vault.
  * @param overrides The fields that differ from the default update
  * @returns The update
  */
@@ -423,7 +441,7 @@ function buildVaultContentUpdate(overrides: Partial<VaultContentUpdate> = {}): V
         id: VAULT_ID,
         user_id: USER_ID,
         content: NEW_CONTENT,
-        expected_version: 1,
+        expected_content_sha256: sha256Of(STORED_CONTENT),
 
         ...overrides,
     };

@@ -1,16 +1,11 @@
 import { ZodError } from 'zod';
-import { POSTGRESQL_INTEGER_MAX, VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsSchema, VaultsUpdateBodySchema } from '../../../src/modules/vaults/vaults.schema';
+import { VaultsIdSchema, VaultsIfMatchSchema, VaultsInsertHeadersSchema, VaultsSchema, VaultsUpdateBodySchema } from '../../../src/modules/vaults/vaults.schema';
 
 
 
 const VAULT_ID = '0b2c1a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d';
 const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
-
-/* Texts that Number() would read as a number, but that are not the decimal digits of a version */
-const NOT_DECIMAL_INTEGERS = ['0x10', '1e2', '1.5', ' 3', '3 ', '+3', '0b11', 'Infinity'];
-
-/* Versions too big for an INTEGER column of PostgreSQL */
-const TOO_BIG_INTEGERS = [String(POSTGRESQL_INTEGER_MAX + 1), '99999999999', '12345678901234567890'];
+const CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 
 
@@ -227,26 +222,36 @@ describe('Vaults schemas tests', () => {
     /* IF-MATCH */
     /*==========*/
     describe('If-Match', () => {
-        it('Reads the version from an entity tag or from a bare number', () => {
-            expect(VaultsIfMatchSchema.parse('"3"')).toBe(3);
-            expect(VaultsIfMatchSchema.parse('3')).toBe(3);
-            expect(VaultsIfMatchSchema.parse(3)).toBe(3);
-            expect(VaultsIfMatchSchema.parse(' "12" ')).toBe(12);
-            expect(VaultsIfMatchSchema.parse('W/"3"')).toBe(3);
-            expect(VaultsIfMatchSchema.parse(`"${POSTGRESQL_INTEGER_MAX}"`)).toBe(POSTGRESQL_INTEGER_MAX);
+        it('Reads the SHA-256 of the bytes from an entity tag, weakened by a proxy or not, or from the bare SHA-256', () => {
+            expect(VaultsIfMatchSchema.parse(`"${CONTENT_SHA256}"`)).toBe(CONTENT_SHA256);
+            expect(VaultsIfMatchSchema.parse(` "${CONTENT_SHA256}" `)).toBe(CONTENT_SHA256);
+            expect(VaultsIfMatchSchema.parse(`W/"${CONTENT_SHA256}"`)).toBe(CONTENT_SHA256);
+            expect(VaultsIfMatchSchema.parse(CONTENT_SHA256)).toBe(CONTENT_SHA256);
         });
 
 
-        it('Refuses anything but a positive integer version', () => {
-            for (const ifMatch of ['"0"', '0', '"abc"', '*', '', '""', '"1.5"', '"-1"', null, undefined]) {
-                expect(() => VaultsIfMatchSchema.parse(ifMatch)).toThrow(ZodError);
+        it('Refuses a version, which a database restored from a backup gives again to other bytes', () => {
+            for (const version of ['"3"', '3', 3, 'W/"3"']) {
+                expect(() => VaultsIfMatchSchema.parse(version)).toThrow(ZodError);
             }
         });
 
 
-        it('Refuses a version that is not written with decimal digits only, or too big for the database', () => {
-            for (const version of [...NOT_DECIMAL_INTEGERS, ...TOO_BIG_INTEGERS]) {
-                expect(() => VaultsIfMatchSchema.parse(`"${version}"`)).toThrow(ZodError);
+        it('Refuses anything but 64 lower case hexadecimal characters', () => {
+            const notSha256 = [
+                `"${CONTENT_SHA256.slice(0, -1)}"`,   /* 63 characters */
+                `"${CONTENT_SHA256}0"`,               /* 65 characters */
+                `"${CONTENT_SHA256.toUpperCase()}"`,  /* Upper case, which the server never sends */
+                `"${'g'.repeat(64)}"`,                /* Not hexadecimal */
+                '*',
+                '',
+                '""',
+                null,
+                undefined,
+            ];
+
+            for (const ifMatch of notSha256) {
+                expect(() => VaultsIfMatchSchema.parse(ifMatch)).toThrow(ZodError);
             }
         });
     });
@@ -261,7 +266,7 @@ describe('Vaults schemas tests', () => {
             user_id: 42,
             name: VAULT_NAME,
             size_bytes: 12345,
-            content_sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            content_sha256: CONTENT_SHA256,
             version: 3,
             created_at: new Date('2026-11-09T15:30:12.000Z'),
             updated_at: new Date('2026-11-09T16:00:00.000Z'),

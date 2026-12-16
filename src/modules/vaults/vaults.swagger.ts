@@ -33,11 +33,11 @@
  *           example: 12345
  *         content_sha256:
  *           type: string
- *           description: SHA-256 of the bytes of the vault, in lower case hexadecimal
+ *           description: SHA-256 of the bytes of the vault, in lower case hexadecimal. Sent back in If-Match to update them.
  *           example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
  *         version:
  *           type: number
- *           description: Grows by one at every update of the bytes. Sent back in If-Match to update them.
+ *           description: Grows by one at every update of the bytes.
  *           example: 3
  *         created_at:
  *           type: string

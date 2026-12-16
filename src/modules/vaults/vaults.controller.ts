@@ -121,7 +121,7 @@ export const updateVault = async (req: Request, res: Response, next: NextFunctio
  * A client that is not up to date gets a 409 with the current vault, to synchronize before trying again.
  * @param req.body.user The user object containing the user ID.
  * @param req.body.validatedData.params.id The ID of the vault.
- * @param req.body.validatedData.headers The validated headers, with the version the client last saw (If-Match).
+ * @param req.body.validatedData.headers The validated headers, with the SHA-256 of the bytes the client last saw (If-Match).
  * @param req.body.validatedData.content The validated new bytes of the vault.
  * @param res The response object.
  * @param next The next middleware function.
@@ -132,7 +132,7 @@ export const updateVaultContent = async (req: Request, res: Response, next: Next
             id: req.body.validatedData.params.id,
             user_id: req.body.user.id,
             content: req.body.validatedData.content,
-            expected_version: req.body.validatedData.headers["if-match"],
+            expected_content_sha256: req.body.validatedData.headers["if-match"],
         };
 
         const result = await VaultsService.updateVaultContent(vaultContentUpdate);
@@ -189,7 +189,7 @@ export const deleteVaults = async (req: Request, res: Response, next: NextFuncti
 /*===========*/
 /**
  * Send the bytes of a vault, with the headers describing them.
- * The version is also sent as the entity tag, which the client gives back in If-Match when it updates the vault.
+ * Their SHA-256 is also sent as the entity tag, which the client gives back in If-Match when it updates the vault.
  * The name goes in the Content-Disposition header as Express writes it (RFC 6266): a name with accents or
  * another script is percent-encoded in a filename* parameter, next to an ASCII fallback (RFC 5987).
  * The bytes are streamed: each chunk is read once the client took the previous one, so that a download only
@@ -204,7 +204,7 @@ async function sendVaultContent(req: Request, res: Response, content: VaultConte
     res.status(200).attachment(content.name).set({
         "Content-Type": "application/octet-stream",
         "Content-Length": String(content.size_bytes),
-        "ETag": `"${content.version}"`,
+        "ETag": `"${content.content_sha256}"`,
         "X-Vault-Version": String(content.version),
         "X-Vault-Sha256": content.content_sha256,
     });

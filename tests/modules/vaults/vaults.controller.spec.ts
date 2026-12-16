@@ -36,6 +36,9 @@ const VAULT_NAME = 'subrosa_keepass_2026-11-09_16-30-12.kdbx';
 const VAULT_CONTENT = Buffer.from([0x53, 0x52, 0x56, 0x45, 0x02, ...new Array(60).fill(0x5A)]);
 const VAULT_CONTENT_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
+/* SHA-256 of bytes the vault held before: a client naming them is not up to date */
+const OLDER_CONTENT_SHA256 = '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae';
+
 
 
 /**
@@ -66,14 +69,14 @@ describe('Vaults controller tests', () => {
 
 
     it('Answers 409 with the current vault when the client updating the bytes is not up to date', async () => {
-        const currentVault = { id: VAULT_ID, version: 3 };
+        const currentVault = { id: VAULT_ID, version: 3, content_sha256: VAULT_CONTENT_SHA256 };
         updateVaultContentMock.mockResolvedValue({ conflict: true, vault: currentVault });
-        const request = buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 2 }, content: VAULT_CONTENT });
+        const request = buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': OLDER_CONTENT_SHA256 }, content: VAULT_CONTENT });
         const response = buildResponse();
 
         await VaultsController.updateVaultContent(request, response, jest.fn());
 
-        expect(VaultsService.updateVaultContent).toHaveBeenCalledWith({ id: VAULT_ID, user_id: AUTHENTICATED_USER.id, content: VAULT_CONTENT, expected_version: 2 });
+        expect(VaultsService.updateVaultContent).toHaveBeenCalledWith({ id: VAULT_ID, user_id: AUTHENTICATED_USER.id, content: VAULT_CONTENT, expected_content_sha256: OLDER_CONTENT_SHA256 });
         expect(response.status).toHaveBeenCalledWith(409);
         expect(response.json).toHaveBeenCalledWith(currentVault);
     });
@@ -84,7 +87,7 @@ describe('Vaults controller tests', () => {
         updateVaultContentMock.mockResolvedValue({ conflict: false, vault: updatedVault });
         const response = buildResponse();
 
-        await VaultsController.updateVaultContent(buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': 3 }, content: VAULT_CONTENT }), response, jest.fn());
+        await VaultsController.updateVaultContent(buildRequest({ params: { id: VAULT_ID }, headers: { 'if-match': VAULT_CONTENT_SHA256 }, content: VAULT_CONTENT }), response, jest.fn());
 
         expect(response.status).toHaveBeenCalledWith(200);
         expect(response.json).toHaveBeenCalledWith(updatedVault);
@@ -102,7 +105,7 @@ describe('Vaults controller tests', () => {
         expect(response.set).toHaveBeenCalledWith({
             'Content-Type': 'application/octet-stream',
             'Content-Length': String(VAULT_CONTENT.length),
-            'ETag': '"3"',
+            'ETag': `"${VAULT_CONTENT_SHA256}"`,
             'X-Vault-Version': '3',
             'X-Vault-Sha256': VAULT_CONTENT_SHA256,
         });

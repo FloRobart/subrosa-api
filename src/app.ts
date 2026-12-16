@@ -27,7 +27,7 @@ if (AppConfig.app_env.includes('prod')) {
 }
 
 /* No automatic entity tag: Express would compute a weak one from the JSON of a vault, which If-Match refuses.
-   The content routes send their own, strong one: the version of the vault */
+   The content routes send their own, strong one: the SHA-256 of the bytes of the vault */
 app.set('etag', false);
 
 /* Access log: first, so that every request is logged, even one refused by the rate limiter or the authentication */
