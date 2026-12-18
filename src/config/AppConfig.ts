@@ -166,8 +166,9 @@ const config: AppConfigInterface = {
         credentials: true,
         /* The headers of the content routes: the name of a new vault, and the bytes the client updates */
         allowedHeaders: ['Content-Type', 'Authorization', 'If-Match', 'X-Vault-Name'],
-        /* The headers describing the bytes of a vault, which a browser hides from the client unless they are exposed */
-        exposedHeaders: ['ETag', 'Content-Disposition', 'X-Vault-Version', 'X-Vault-Sha256'],
+        /* A browser hides the response headers from the client unless they are exposed: the ones describing the bytes
+           of a vault, and the delay the web version waits before retrying a refused request (429 and 503) */
+        exposedHeaders: ['ETag', 'Content-Disposition', 'X-Vault-Version', 'X-Vault-Sha256', 'Retry-After'],
     },
 };
 
