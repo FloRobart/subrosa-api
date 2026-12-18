@@ -1,6 +1,6 @@
 {
   "name": "subrosa-api",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "SubRosa est un gestionnaire de mots de passe compatible KeePass. Cette API synchronise les fichiers KeePass chiffrés entre les appareils.",
   "main": "src/server.ts",
   "scripts": {
